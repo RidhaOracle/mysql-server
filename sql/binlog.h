@@ -1080,7 +1080,7 @@ int log_loaded_block(IO_CACHE *file);
 
 /**
    @brief Purges the binary log files up to the file name passed as
-          a paramenter. Purge will not delete the file passed as
+          a paramenter. Purge will never delete the file passed as
           an argument.
 
    @param thd The session context.
@@ -1089,7 +1089,6 @@ int log_loaded_block(IO_CACHE *file);
    @return false if there was no error.
  */
 bool purge_source_logs_to_file(THD *thd, const char *to_log);
-
 bool purge_source_logs_before_date(THD *thd, time_t purge_time);
 bool show_binlog_events(THD *thd, MYSQL_BIN_LOG *binary_log);
 bool mysql_show_binlog_events(THD *thd);
