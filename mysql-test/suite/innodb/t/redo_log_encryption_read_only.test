@@ -21,6 +21,9 @@ INSERT INTO t1 VALUES (1, REPEAT('b', 6*512*512));
 --let MYSQLD_DATADIR = `SELECT @@datadir`
 
 --source include/add_mtr_suppression_for_innodb_readonly.inc
+--disable_query_log
+call mtr.add_suppression("Failed to compress the gtid_executed table.");
+--enable_query_log
 --source include/shutdown_mysqld.inc
 
 --let $restart_parameters = restart: --innodb-read-only

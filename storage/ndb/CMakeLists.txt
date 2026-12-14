@@ -117,6 +117,7 @@ IF(NOT WITHOUT_SERVER)
     plugin/ndb_replica.cc
     plugin/ndb_binlog_index_rows.cc
     plugin/ndb_rpl_filter.cc
+    plugin/ndb_replica_status_table.cc
     plugin/ndb_binlog_purger.cc
   )
 
@@ -151,6 +152,7 @@ IF(NOT WITHOUT_SERVER)
   NDB_ADD_TEST("ndb_bitmap-t" "plugin/ndb_bitmap.cc" LIBS ndbgeneral)
   NDB_ADD_TEST("ndb_blobs_buffer-t" "plugin/ndb_blobs_buffer.cc" LIBS ndbgeneral)
   NDB_ADD_TEST("ndb_binlog_index_rows-t" "plugin/ndb_binlog_index_rows.cc" LIBS ndbgeneral)
+  NDB_ADD_TEST("ndb_string_utils-t" "plugin/ndb_string_utils.cc" LIBS ndbgeneral)
 ELSEIF(NOT WITH_NDB)
   IF(WITH_NDBCLUSTER_STORAGE_ENGINE)
     MESSAGE(WARNING "Skips building ndbcluster plugin, WITHOUT_SERVER=ON "
@@ -274,12 +276,6 @@ IF(NOT WITH_NDB)
   RETURN()
 ENDIF()
 
-IF (OPENSSL_MAJOR_MINOR_FIX_VERSION VERSION_LESS "1.0.2")
-  MESSAGE(WARNING
-    "MySQL Cluster Transparent Data Encryption (TDE) not supported."
-    "Needs OpenSSL 1.0.2 or newer.")
-ENDIF()
-
 SET(WITH_NDBAPI_EXAMPLES_DEFAULT OFF)
 OPTION(WITH_NDB_TEST
   "Include the NDB Cluster ndbapi test programs" OFF)
@@ -326,22 +322,6 @@ ENDIF()
 IF(WITH_NDB_JAVA)
   ADD_SUBDIRECTORY(clusterj)
 ENDIF()
-
-SET(WITH_NDB_NODEJS_DEFAULT ON)
-
-# Check if the default for WITH_NDB_NODEJS should be overriden
-# by environment variable
-IF(DEFINED ENV{WITH_NDB_NODEJS_DEFAULT})
-  SET(WITH_NDB_NODEJS_DEFAULT $ENV{WITH_NDB_NODEJS_DEFAULT})
-  MESSAGE(STATUS
-    "Default value for WITH_NDB_NODEJS set to ${WITH_NDB_NODEJS_DEFAULT}")
-ENDIF(DEFINED ENV{WITH_NDB_NODEJS_DEFAULT})
-
-OPTION(WITH_NDB_NODEJS
-  "Include NDB Cluster node.js components" ${WITH_NDB_NODEJS_DEFAULT})
-IF(WITH_NDB_NODEJS)
-  ADD_SUBDIRECTORY(nodejs)
-ENDIF(WITH_NDB_NODEJS)
 
 OPTION(WITH_NDBAPI_EXAMPLES
   "Build the NdbApi example programs" ${WITH_NDBAPI_EXAMPLES_DEFAULT})

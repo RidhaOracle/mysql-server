@@ -50,7 +50,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #define srv0srv_h
 
 #include "buf0checksum.h"
-#include "fil0fil.h"
+#include "log0types.h" /* lsn_t */
 #include "mysql/psi/mysql_stage.h"
 #include "univ.i"
 
@@ -295,12 +295,6 @@ extern Srv_cpu_usage srv_cpu_usage;
 
 extern Log_DDL *log_ddl;
 
-#ifdef INNODB_DD_TABLE
-extern bool srv_is_upgrade_mode;
-extern bool srv_downgrade_logs;
-extern bool srv_upgrade_old_undo_found;
-#endif /* INNODB_DD_TABLE */
-
 extern bool srv_downgrade_partition_files;
 
 extern const char *srv_main_thread_op_info;
@@ -331,9 +325,10 @@ extern bool srv_buffer_pool_load_at_startup;
 extern bool srv_disable_sort_file_cache;
 
 /** Enable or disable writing of NULLs while extending a tablespace.
-If this is false, then the server will just allocate the space without
-actually initializing it with NULLs. If the variable is true, the
-server will allocate and initialize the space by writing NULLs in it. */
+If this is false, then the server will just call fallocate if it is available,
+which will zero the region in the file. Otherwise, the space will be actually
+initialized with NULLs. It is meant for situations where fallocate has bugs,
+like https://bugzilla.redhat.com/show_bug.cgi?id=CVE-2012-4508 */
 extern bool tbsp_extend_and_initialize;
 
 /* If the last data file is auto-extended, we add this many pages to it
@@ -403,9 +398,6 @@ extern char *srv_innodb_directories;
 /** Server undo tablespaces directory, can be absolute path. */
 extern char *srv_undo_dir;
 
-/** Number of undo tablespaces to use. */
-extern ulong srv_undo_tablespaces;
-
 /** The number of rollback segments per tablespace */
 extern ulong srv_rollback_segments;
 
@@ -430,17 +422,8 @@ extern char *srv_log_group_home_dir;
 /** Enable or Disable Encrypt of REDO tablespace. */
 extern bool srv_redo_log_encrypt;
 
-/** Whether the redo block at the recovered LSN was encrypted on disk. */
-extern bool srv_recovered_redo_block_was_encrypted;
-
 /* Maximum number of redo files of a cloned DB. */
 constexpr size_t SRV_N_LOG_FILES_CLONE_MAX = 1000;
-
-/** Value of innodb_log_files_in_group. This is deprecated. */
-extern ulong srv_log_n_files;
-
-/** Value of innodb_log_file_size. Expressed in bytes. This is deprecated. */
-extern ulonglong srv_log_file_size;
 
 /** Value of innodb_redo_log_capacity. Expressed in bytes. Might be set
 during startup automatically when started in "dedicated server mode". */
@@ -481,10 +464,10 @@ writes to log buffer. The slots are addressed by LSN values modulo number
 of the slots. */
 extern ulong srv_log_recent_written_size;
 
-/** Number of slots in a small buffer, which is used to break requirement
+/** Number of slots in a small link buffer, which is used to break requirement
 for total order of dirty pages, when they are added to flush lists.
 The slots are addressed by LSN values modulo number of the slots. */
-extern ulong srv_log_recent_closed_size;
+extern ulong srv_buf_flush_list_added_size;
 
 /** Whether to activate/pause the log writer threads. */
 extern bool srv_log_writer_threads;
@@ -739,6 +722,7 @@ extern bool srv_ibuf_disable_background_merge;
 extern bool srv_buf_pool_debug;
 extern bool srv_sync_debug;
 extern bool srv_purge_view_update_only_debug;
+extern ulong srv_saved_page_number_debug;
 
 /** Value of MySQL global used to disable master thread. */
 extern bool srv_master_thread_disabled_debug;
@@ -831,11 +815,11 @@ extern mysql_pfs_key_t bulk_alloc_thread_key;
 
 #ifdef HAVE_PSI_STAGE_INTERFACE
 /** Performance schema stage event for monitoring ALTER TABLE progress
-everything after flush log_make_latest_checkpoint(). */
+everything after flush pages_persistence->request_sharp_checkpoint(). */
 extern PSI_stage_info srv_stage_alter_table_end;
 
 /** Performance schema stage event for monitoring ALTER TABLE progress
-log_make_latest_checkpoint(). */
+pages_persistence->request_sharp_checkpoint(). */
 extern PSI_stage_info srv_stage_alter_table_flush;
 
 /** Performance schema stage event for monitoring ALTER TABLE progress
@@ -1090,8 +1074,7 @@ void srv_purge_wakeup(void);
 @return true if any thread is active, false if no thread is active */
 bool srv_purge_threads_active();
 
-/** Create an undo tablespace with an explicit file name
-This is called during CREATE UNDO TABLESPACE.
+/** Create an undo tablespace
 @param[in]  space_name  tablespace name
 @param[in]  file_name   file name
 @param[in]  space_id    Tablespace ID
@@ -1099,17 +1082,23 @@ This is called during CREATE UNDO TABLESPACE.
 dberr_t srv_undo_tablespace_create(const char *space_name,
                                    const char *file_name, space_id_t space_id);
 
-/** Initialize undo::spaces and trx_sys_undo_spaces,
+/** Initialize undo_truncate::spaces,
 called once during srv_start(). */
-void undo_spaces_init();
+void undo_truncate_spaces_init();
 
-/** Free the resources occupied by undo::spaces and trx_sys_undo_spaces,
-called once during thread de-initialization. */
-void undo_spaces_deinit();
+/** Free the resources occupied by undo_truncate::spaces,
+called once during srv_shutdown(). */
+void undo_truncate_spaces_deinit();
 
 /** Set redo log variable for performance schema global status.
 @param[in]      enable  true => redo log enabled, false => redo log disabled */
 void set_srv_redo_log(bool enable);
+
+/** Wrapper for
+ib::redo::handler->reconfigure(max_threads, reserved_bytes_per_thread)
+which passes the appropriate arguments
+@return the value returned by @see ib::redo::Handler_interface::reconfigure */
+[[nodiscard]] bool srv_reconfigure_log_handler();
 
 #ifdef UNIV_DEBUG
 struct SYS_VAR;

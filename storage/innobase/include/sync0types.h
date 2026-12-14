@@ -43,11 +43,6 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "ut0log.h"
 #include "ut0new.h"
 
-#ifdef UNIV_DEBUG
-/** Set when InnoDB has invoked exit(). */
-extern bool innodb_calling_exit;
-#endif /* UNIV_DEBUG */
-
 #ifdef _WIN32
 /** Native mutex */
 typedef CRITICAL_SECTION sys_mutex_t;
@@ -274,6 +269,8 @@ enum latch_level_t {
 
   SYNC_INDEX_ONLINE_LOG,
 
+  SYNC_PAGE_ZIP_STAT,
+
   SYNC_IBUF_BITMAP,
   SYNC_IBUF_BITMAP_MUTEX,
   SYNC_IBUF_TREE_NODE,
@@ -292,13 +289,13 @@ enum latch_level_t {
   SYNC_RSEG_HEADER_NEW,
   SYNC_TEMP_SPACE_RSEG,
   SYNC_UNDO_SPACE_RSEG,
-  SYNC_TRX_SYS_RSEG,
   SYNC_TRX_UNDO,
   SYNC_PURGE_LATCH,
   SYNC_TREE_NODE,
   SYNC_TREE_NODE_FROM_HASH,
   SYNC_TREE_NODE_NEW,
   SYNC_INDEX_TREE,
+  SYNC_TABLE_STATS_COMPUTE,
   SYNC_RSEGS,
   SYNC_UNDO_SPACES,
 
@@ -405,7 +402,6 @@ enum latch_id_t {
   LATCH_ID_RECV_WRITER,
   LATCH_ID_TEMP_SPACE_RSEG,
   LATCH_ID_UNDO_SPACE_RSEG,
-  LATCH_ID_TRX_SYS_RSEG,
   LATCH_ID_RW_LOCK_DEBUG,
   LATCH_ID_RTR_SSN_MUTEX,
   LATCH_ID_RTR_ACTIVE_MUTEX,
@@ -453,6 +449,7 @@ enum latch_id_t {
   LATCH_ID_IBUF_INDEX_TREE,
   LATCH_ID_INDEX_TREE,
   LATCH_ID_DICT_TABLE_STATS,
+  LATCH_ID_DICT_TABLE_STATS_COMPUTE,
   LATCH_ID_HASH_TABLE_RW_LOCK,
   LATCH_ID_BUF_CHUNK_MAP_LATCH,
   LATCH_ID_SYNC_DEBUG_MUTEX,
@@ -498,7 +495,7 @@ struct OSMutex {
 
   /** Destroy the mutex */
   void destroy() UNIV_NOTHROW {
-    ut_ad(innodb_calling_exit || !m_freed);
+    ut_ad(!m_freed);
 #ifdef _WIN32
     DeleteCriticalSection((LPCRITICAL_SECTION)&m_mutex);
 #else
@@ -520,7 +517,7 @@ struct OSMutex {
 
   /** Release the mutex. */
   void exit() UNIV_NOTHROW {
-    ut_ad(innodb_calling_exit || !m_freed);
+    ut_ad(!m_freed);
 #ifdef _WIN32
     LeaveCriticalSection(&m_mutex);
 #else
@@ -531,7 +528,7 @@ struct OSMutex {
 
   /** Acquire the mutex. */
   void enter() UNIV_NOTHROW {
-    ut_ad(innodb_calling_exit || !m_freed);
+    ut_ad(!m_freed);
 #ifdef _WIN32
     EnterCriticalSection((LPCRITICAL_SECTION)&m_mutex);
 #else
@@ -545,7 +542,7 @@ struct OSMutex {
 
   /** @return true if locking succeeded */
   bool try_lock() UNIV_NOTHROW {
-    ut_ad(innodb_calling_exit || !m_freed);
+    ut_ad(!m_freed);
 #ifdef _WIN32
     return (TryEnterCriticalSection(&m_mutex) != 0);
 #else

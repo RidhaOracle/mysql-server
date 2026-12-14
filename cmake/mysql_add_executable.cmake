@@ -63,6 +63,34 @@ FUNCTION(MACOS_ADD_DEVELOPER_ENTITLEMENTS TGT)
 ENDFUNCTION()
 
 
+# Visual Studio has no linker job pools, so use target dependencies to keep
+# server unittest executable links below WIN_UNITTEST_LINK_WAVE_SIZE. A single
+# link instance can consume multiple GB of system memory.
+FUNCTION(MYSQL_ADD_MSVC_UNITTEST_LINK_WAVE_DEPENDENCY target)
+  IF(NOT MSVC OR NOT CMAKE_GENERATOR MATCHES "Visual Studio")
+    RETURN()
+  ENDIF()
+  IF(NOT DEFINED WIN_UNITTEST_LINK_WAVE_SIZE OR
+      WIN_UNITTEST_LINK_WAVE_SIZE EQUAL 0)
+    RETURN()
+  ENDIF()
+
+  GET_PROPERTY(wave_targets GLOBAL PROPERTY MYSQL_MSVC_UNITTEST_LINK_WAVE_TARGETS)
+  LIST(LENGTH wave_targets wave_target_count)
+  IF(wave_target_count GREATER_EQUAL WIN_UNITTEST_LINK_WAVE_SIZE)
+    MATH(EXPR dependency_index
+      "${wave_target_count} - ${WIN_UNITTEST_LINK_WAVE_SIZE}")
+    LIST(GET wave_targets ${dependency_index} dependency)
+    IF(TARGET ${dependency})
+      ADD_DEPENDENCIES(${target} ${dependency})
+    ENDIF()
+  ENDIF()
+
+  SET_PROPERTY(GLOBAL APPEND PROPERTY
+    MYSQL_MSVC_UNITTEST_LINK_WAVE_TARGETS ${target})
+ENDFUNCTION()
+
+
 # MYSQL_ADD_EXECUTABLE(target sources... options/keywords...)
 #
 # All executables are built in ${CMAKE_BINARY_DIR}/runtime_output_directory
@@ -162,7 +190,11 @@ FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)
   IF(ARG_COMPONENT STREQUAL "Router")
     ADD_DEPENDENCIES(mysqlrouter_all ${target})
   ENDIF()
-  IF(NOT ARG_EXCLUDE_FROM_ALL)
+  # Keep Router executables out of the server-wide aggregate when only Router
+  # libraries are imported for the MRS component.
+  IF(NOT ARG_EXCLUDE_FROM_ALL AND
+     NOT (ROUTER_BUILD_MRS_DEPENDENCIES_ONLY AND
+          ARG_COMPONENT STREQUAL "Router"))
     ADD_DEPENDENCIES(executable_all ${target})
   ENDIF()
 
@@ -181,11 +213,17 @@ FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)
       LIST(FIND ARG_LINK_LIBRARIES server_unittest_library foundit)
       IF(foundit GREATER_EQUAL 0)
         SET_PROPERTY(TARGET ${target} PROPERTY JOB_POOL_LINK one_job)
+        # Keep excluded targets out of the dependency lanes. A default-built
+        # target depending on an excluded target would pull it into the default
+        # build, including individual tests covered by merged executables.
+        IF(NOT ARG_EXCLUDE_FROM_ALL)
+          MYSQL_ADD_MSVC_UNITTEST_LINK_WAVE_DEPENDENCY(${target})
+        ENDIF()
       ENDIF()
     ENDIF()
   ENDIF()
   IF(ARG_LINK_OPTIONS)
-    MY_TARGET_LINK_OPTIONS(${target} ${ARG_LINK_OPTIONS})
+    TARGET_LINK_OPTIONS(${target} PRIVATE ${ARG_LINK_OPTIONS})
   ENDIF()
 
   IF(ARG_EXCLUDE_FROM_PGO)
@@ -233,9 +271,9 @@ FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)
       "${ASAN_LIB_DIR}/clang_rt.asan-x86_64.lib"
       "${ASAN_LIB_DIR}/clang_rt.asan_cxx-x86_64.lib"
       )
-    MY_TARGET_LINK_OPTIONS(${target}
+    TARGET_LINK_OPTIONS(${target} PRIVATE
       "/wholearchive:\"${ASAN_LIB_DIR}/clang_rt.asan-x86_64.lib\"")
-    MY_TARGET_LINK_OPTIONS(${target}
+    TARGET_LINK_OPTIONS(${target} PRIVATE
       "/wholearchive:\"${ASAN_LIB_DIR}/clang_rt.asan_cxx-x86_64.lib\"")
   ENDIF()
 
@@ -245,6 +283,12 @@ FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)
     ADD_TEST(${ARG_ADD_TEST}
       ${TARGET_RUNTIME_OUTPUT_DIRECTORY}/${target})
     SET(ARG_SKIP_INSTALL TRUE)
+
+    IF(MSVC)
+      # Unit-test executables are not linked by other targets. Suppress import
+      # library generation for tests that contain exported symbols.
+      TARGET_LINK_OPTIONS(${target} PRIVATE "/NOIMPLIB")
+    ENDIF()
 
     # Set sanitizer environment, except for ASAN on WIN32_CLANG
     SET(ADD_TEST_ENV 1)
@@ -268,12 +312,12 @@ FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)
   ENDIF()
 
   IF(COMPRESS_DEBUG_SECTIONS)
-    MY_TARGET_LINK_OPTIONS(${target}
-      "LINKER:--compress-debug-sections=zlib")
+    TARGET_LINK_OPTIONS(${target} PRIVATE
+      LINKER:--compress-debug-sections=zlib)
   ENDIF()
 
   IF(HAVE_BUILD_ID_SUPPORT)
-    MY_TARGET_LINK_OPTIONS(${target} "LINKER:--build-id=sha1")
+    TARGET_LINK_OPTIONS(${target} PRIVATE LINKER:--build-id=sha1)
   ENDIF()
 
   # tell CPack where to install
@@ -287,6 +331,9 @@ FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)
       SET(COMP COMPONENT Client)
     ENDIF()
     ADD_INSTALL_RPATH_FOR_OPENSSL(${target})
+    IF(ADD_INSTALL_RPATH_FOR_ICU)
+      ADD_INSTALL_RPATH(${target} "\$ORIGIN/../${INSTALL_PRIV_LIBDIR}")
+    ENDIF()
     MYSQL_INSTALL_TARGET(${target} DESTINATION ${ARG_DESTINATION} ${COMP})
   ENDIF()
 ENDFUNCTION()

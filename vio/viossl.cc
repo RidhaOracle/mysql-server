@@ -33,22 +33,27 @@
   the file descriptor.
 */
 
-#include <errno.h>
-#include <stddef.h>
+#include <assert.h>       // for assert
+#include <openssl/bio.h>  // for BIO_get_callback_arg, BIO_CB_RETURN
+#include <openssl/err.h>  // for ERR_get_error, ERR_peek_error
+#include <openssl/evp.h>
+#include <openssl/opensslv.h>   // for OPENSSL_VERSION_NUMBER
+#include <openssl/safestack.h>  // IWYU pragma: keep STACK_OF
+#include <openssl/ssl.h>        // for SSL_get_error, SSL_free, SSL_get...
+#include <openssl/x509.h>       // IWYU pragma: keep X509_free
+#include <stdio.h>              // IWYU pragma: keep sprintf
+#include <string.h>             // IWYU pragma: keep strcpy
+
+#include <cerrno>
 
 #include "my_dbug.h"
 #include "my_inttypes.h"
 #include "my_io.h"
+#include "my_psi_config.h"
+#include "my_sys.h"
 #include "mysql/psi/mysql_socket.h"
+#include "mysql/psi/psi_socket.h"
 #include "vio/vio_priv.h"
-
-/*
-  BIO_set_callback_ex was added in openSSL 1.1.1
-  For older openSSL, use the deprecated BIO_set_callback.
-*/
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L
-#define HAVE_BIO_SET_CALLBACK_EX
-#endif
 
 /* clang-format off */
 /**
@@ -389,17 +394,13 @@ int vio_ssl_shutdown(Vio *vio) {
 void vio_ssl_delete(Vio *vio) {
   if (!vio) return; /* It must be safe to delete null pointer */
 
-  if (vio->inactive == false)
+  if (!vio->inactive)
     vio_ssl_shutdown(vio); /* Still open, close connection first */
 
   if (vio->ssl_arg) {
     SSL_free((SSL *)vio->ssl_arg);
     vio->ssl_arg = nullptr;
   }
-
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-  ERR_remove_thread_state(nullptr);
-#endif /* OPENSSL_VERSION_NUMBER < 0x10100000L */
 
   vio_delete(vio);
 }
@@ -557,30 +558,6 @@ long pfs_ssl_bio_callback_ex(BIO *b, int oper, const char * /* argp */,
 #endif /* HAVE_PSI_SOCKET_INTERFACE */
 
 #ifdef HAVE_PSI_SOCKET_INTERFACE
-#ifndef HAVE_BIO_SET_CALLBACK_EX
-/**
-  Forward openSSL old style callback to openSSL 1.1.1 style callback.
-*/
-long pfs_ssl_bio_callback(BIO *b, int oper, const char *argp, int argi,
-                          long argl, long ret) {
-  size_t len = argi;
-  /*
-    For pre events:
-    - irrelevant (not used in pfs_ssl_bio_callback_ex)
-    For post (BIO_CB_RETURN) events,
-    the number of bytes:
-    - actually read, per the return value of recv()
-    - actually written, per the return value of send()
-  */
-  size_t processed = (ret >= 0) ? ret : 0;
-
-  return pfs_ssl_bio_callback_ex(b, oper, argp, len, argi, argl, ret,
-                                 &processed);
-}
-#endif /* HAVE_BIO_SET_CALLBACK_EX */
-#endif /* HAVE_PSI_SOCKET_INTERFACE */
-
-#ifdef HAVE_PSI_SOCKET_INTERFACE
 static void pfs_ssl_setup_instrumentation(Vio *vio, const SSL *ssl) {
   BIO *rbio = SSL_get_rbio(ssl);
   assert(rbio != nullptr);
@@ -594,21 +571,11 @@ static void pfs_ssl_setup_instrumentation(Vio *vio, const SSL *ssl) {
   assert(cb_arg != nullptr);
 
   BIO_set_callback_arg(rbio, cb_arg);
-
-#ifdef HAVE_BIO_SET_CALLBACK_EX
   BIO_set_callback_ex(rbio, pfs_ssl_bio_callback_ex);
-#else
-  BIO_set_callback(rbio, pfs_ssl_bio_callback);
-#endif
 
   if (rbio != wbio) {
     BIO_set_callback_arg(wbio, cb_arg);
-
-#ifdef HAVE_BIO_SET_CALLBACK_EX
     BIO_set_callback_ex(wbio, pfs_ssl_bio_callback_ex);
-#else
-    BIO_set_callback(wbio, pfs_ssl_bio_callback);
-#endif
   }
 }
 #endif /* HAVE_PSI_SOCKET_INTERFACE */
@@ -631,12 +598,36 @@ static void print_ssl_session_id(SSL_SESSION *sess, const char *action) {
 }
 #endif  // !NDEBUG
 
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+static bool ssl_group_name_uses_pqc_kex(const char *group) {
+  if (group == nullptr) return false;
+
+  return strstr(group, "MLKEM") != nullptr ||
+         strstr(group, "ML-KEM") != nullptr;
+}
+#endif
+
+static bool ssl_session_uses_pqc_kex_internal(SSL *ssl,
+                                              bool allow_resumed_session
+                                              [[maybe_unused]]) {
+  if (ssl == nullptr) return false;
+
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+  if (SSL_session_reused(ssl)) return allow_resumed_session;
+
+  const char *group = SSL_get0_group_name(ssl);
+  return ssl_group_name_uses_pqc_kex(group);
+#else
+  return false;
+#endif
+}
+
 static int ssl_do(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
                   SSL_SESSION *ssl_session, ssl_handshake_func_t func,
                   unsigned long *ssl_errno_holder, SSL **sslptr,
                   const char *sni_servername) {
   SSL *ssl = nullptr;
-  my_socket sd = mysql_socket_getfd(vio->mysql_socket);
+  my_socket const sd = mysql_socket_getfd(vio->mysql_socket);
 
   /* Declared here to make compiler happy */
 #if !defined(NDEBUG)
@@ -693,8 +684,6 @@ static int ssl_do(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
     SSL_set_fd(ssl, sd);
 #if defined(SSL_OP_NO_COMPRESSION)
     SSL_set_options(ssl, SSL_OP_NO_COMPRESSION); /* OpenSSL >= 1.0 only */
-#elif OPENSSL_VERSION_NUMBER >= 0x00908000L /* workaround for OpenSSL 0.9.8 */
-    sk_SSL_COMP_zero(SSL_COMP_get_compression_methods());
 #endif
 
 #if !defined(NDEBUG)
@@ -708,12 +697,8 @@ static int ssl_do(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
       else
         for (j = 0; j < n; j++) {
           SSL_COMP *c = sk_SSL_COMP_value(ssl_comp_methods, j);
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-          DBUG_PRINT("info", ("  %d: %s\n", c->id, c->name));
-#else  /* OPENSSL_VERSION_NUMBER < 0x10100000L */
           DBUG_PRINT("info",
                      ("  %d: %s\n", SSL_COMP_get_id(c), SSL_COMP_get0_name(c)));
-#endif /* OPENSSL_VERSION_NUMBER < 0x10100000L */
         }
     }
 #endif
@@ -740,6 +725,25 @@ static int ssl_do(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
     *sslptr = nullptr;
     return (int)VIO_SOCKET_ERROR;
   }
+
+  /*
+    OpenSSL does not expose the original key exchange group for a resumed
+    session. Server-side resumption under force_pqc is accepted only when the
+    acceptor context was created as a PQC-only resumption epoch.
+  */
+  if (ptr->tls_force_pqc) {
+    const bool allow_resumed_session =
+        func == SSL_accept && ptr->tls_session_cache_pqc_only;
+    if (!ssl_session_uses_pqc_kex_internal(ssl, allow_resumed_session)) {
+      DBUG_PRINT("error",
+                 ("TLS session rejected because it did not negotiate a "
+                  "PQC key exchange group"));
+      SSL_free(ssl);
+      *sslptr = nullptr;
+      *ssl_errno_holder = 0;
+      return (int)VIO_SOCKET_ERROR;
+    }
+  }
 #ifndef NDEBUG
   print_ssl_session_id(SSL_get_session(ssl), "Connected ");
 #endif
@@ -765,9 +769,11 @@ static int ssl_do(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
 
     if ((cert = SSL_get_peer_certificate(ssl))) {
       DBUG_PRINT("info", ("Peer certificate:"));
-      X509_NAME_oneline(X509_get_subject_name(cert), buf, sizeof(buf));
+      X509_NAME_oneline(const_cast<X509_NAME *>(X509_get_subject_name(cert)),
+                        buf, sizeof(buf));
       DBUG_PRINT("info", ("\t subject: '%s'", buf));
-      X509_NAME_oneline(X509_get_issuer_name(cert), buf, sizeof(buf));
+      X509_NAME_oneline(const_cast<X509_NAME *>(X509_get_issuer_name(cert)),
+                        buf, sizeof(buf));
       DBUG_PRINT("info", ("\t issuer: '%s'", buf));
       X509_free(cert);
     } else
@@ -786,8 +792,8 @@ static int ssl_do(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
 int sslaccept(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
               unsigned long *ssl_errno_holder) {
   DBUG_TRACE;
-  int ret = ssl_do(ptr, vio, timeout, nullptr, SSL_accept, ssl_errno_holder,
-                   nullptr, nullptr);
+  int const ret = ssl_do(ptr, vio, timeout, nullptr, SSL_accept,
+                         ssl_errno_holder, nullptr, nullptr);
   return ret;
 }
 
@@ -795,11 +801,11 @@ int sslconnect(struct st_VioSSLFd *ptr, Vio *vio, long timeout,
                SSL_SESSION *session, unsigned long *ssl_errno_holder, SSL **ssl,
                const char *sni_servername) {
   DBUG_TRACE;
-  int ret = ssl_do(ptr, vio, timeout, session, SSL_connect, ssl_errno_holder,
-                   ssl, sni_servername);
+  int const ret = ssl_do(ptr, vio, timeout, session, SSL_connect,
+                         ssl_errno_holder, ssl, sni_servername);
   return ret;
 }
 
 bool vio_ssl_has_data(Vio *vio) {
-  return SSL_pending(static_cast<SSL *>(vio->ssl_arg)) > 0 ? true : false;
+  return SSL_pending(static_cast<SSL *>(vio->ssl_arg)) > 0;
 }

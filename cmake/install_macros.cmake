@@ -269,6 +269,7 @@ FUNCTION(INSTALL_DEBUG_TARGET target)
   IF(LINUX AND
       (UNIX_INSTALL_RPATH_ORIGIN_PRIV_LIBDIR OR
         WITH_MLE OR WITH_KEYRING_AWS OR
+        ADD_INSTALL_RPATH_FOR_ICU OR
         INSTALL_RPATH_FOR_FIDO2))
     IF(${target} STREQUAL "mysqld")
       INSTALL(SCRIPT ${CMAKE_SOURCE_DIR}/cmake/rpath_remove.cmake)
@@ -281,7 +282,8 @@ FUNCTION(INSTALL_DEBUG_TARGET target)
         ${target} STREQUAL "keyring_aws" OR
         ${target} STREQUAL "component_keyring_aws" OR
         ${target} STREQUAL "component_mle" OR
-        ${target} STREQUAL "component_telemetry"
+        ${target} STREQUAL "component_telemetry" OR
+        ${target} STREQUAL "component_mysql_rest_service"
         )
       GET_TARGET_PROPERTY(output_name ${target} OUTPUT_NAME)
       SET(plugin_so_file "${output_name}.so")
@@ -773,6 +775,7 @@ ENDFUNCTION(COPY_OPENSSL_BINARY)
 # We also update the RUNPATH of libraries to be '$ORIGIN' to ensure that
 # libraries get correct load-time dependencies. This is done using the
 # linux tool patchelf(1)
+# This cmake macro is duplicated in `router/cmake/install_macros.cmake`.
 #
 # Set ${OUTPUT_LIBRARY_NAME} to the new location.
 # Set ${OUTPUT_TARGET_NAME} to the name of a target which will do the copying.
@@ -861,10 +864,35 @@ FUNCTION(COPY_CUSTOM_SHARED_LIBRARY_LINUX library_full_filename subdir
 ENDFUNCTION(COPY_CUSTOM_SHARED_LIBRARY_LINUX)
 
 
+# For DLL targets built as part of the source tree on Windows.
+# A separate always-run target is needed because POST_BUILD does not run when
+# runtime_output_directory is removed while the producer target is up to date.
+FUNCTION(COPY_TARGET_DLL_TO_RUNTIME target)
+  IF(NOT WIN32)
+    RETURN()
+  ENDIF()
+
+  SET(copy_target "${target}_runtime_copy")
+  SET(runtime_dir
+    "${CMAKE_BINARY_DIR}/runtime_output_directory/${CMAKE_CFG_INTDIR}")
+  ADD_CUSTOM_TARGET(${copy_target} ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${runtime_dir}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "$<TARGET_FILE:${target}>"
+      "${runtime_dir}/$<TARGET_FILE_NAME:${target}>"
+    COMMENT "Copying $<TARGET_FILE_NAME:${target}> to runtime_output_directory"
+    VERBATIM
+    )
+  ADD_DEPENDENCIES(${copy_target} ${target})
+ENDFUNCTION()
+
+
 # For 3rd party .dlls on Windows.
 # Adds a target which copies the .dll to runtime_output_directory.
 # Adds INSTALL(FILES ....) rule to install the .dll to ${INSTALL_BINDIR}.
 # Looks for matching .pdb file, and installs it if found.
+# This cmake macro is duplicated in `router/cmake/install_macros.cmake`.
+#
 # Sets ${OUTPUT_TARGET_NAME} to the name of a target which will do the copying.
 FUNCTION(COPY_CUSTOM_DLL library_full_filename OUTPUT_TARGET_NAME)
   IF(NOT WIN32)

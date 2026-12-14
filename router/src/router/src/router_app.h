@@ -35,15 +35,19 @@
  *
  */
 
+#include "keyring_handler.h"
 #include "mysql/harness/arg_handler.h"
 #include "mysql/harness/loader.h"
 #include "mysql/harness/signal_handler.h"
 #include "mysqlrouter/keyring_info.h"
 #include "mysqlrouter/sys_user_operations.h"
+#include "router_conf.h"
 
 #include <cstdint>
 #include <iostream>  // cerr, cout
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 static const size_t kHelpScreenWidth = 72;
@@ -96,7 +100,8 @@ class MySQLRouter {
         ,
         sys_user_operations_(mysqlrouter::SysUserOperations::instance())
 #endif
-  {
+        ,
+        bootstrapper_(keyring_.get_ki()) {
   }
 
   /** @brief Constructor with command line arguments as vector
@@ -347,6 +352,12 @@ class MySQLRouter {
   void parse_command_options(
       const std::vector<std::string> &arguments);  // throws std::runtime_error
 
+  /** Validates the mutually exclusive TLS reload command-line options. */
+  void validate_tls_reload_options();
+
+  /** Delivers a validated TLS reload request to an already running Router. */
+  void request_tls_reload();
+
   /** @brief Finds all valid configuration files
    *
    * Finds all valid configuration files from the list of default
@@ -375,23 +386,6 @@ class MySQLRouter {
    */
   void show_help();
 
-  /** @brief Saves the selected command line option in the internal options
-   * array after verifying it's value not empty and the router is doing
-   * bootstrap.
-   *
-   *  Throws: std::runtime_error
-   */
-  void save_bootstrap_option_not_empty(const std::string &option_name,
-                                       const std::string &save_name,
-                                       const std::string &option_value);
-
-  /**
-   * @brief verify that bootstrap option (--bootstrap or -B) was given by user.
-   *
-   * @throw std::runtime_error if called in non-bootstrap mode.
-   */
-  void assert_bootstrap_mode(const std::string &option_name) const;
-
   /**
    * @brief verify that option given by user is not used with bootstrap option
    * (--bootstrap or -B).
@@ -399,16 +393,6 @@ class MySQLRouter {
    * @throw std::runtime_error if called in bootstrap mode.
    */
   void assert_not_bootstrap_mode(const std::string &option_name) const;
-
-  /**
-   * @brief verify that option given by user is an integer value in the given
-   * range.
-   *
-   * @throw std::out_of_range - option not in [min, max] range
-   * @throw std::invalid_argument - not a valid integer
-   */
-  void assert_option_value_in_range(const std::string &option_value,
-                                    const int min, const int max) const;
 
   /** @brief Shows command line usage and option description
    *
@@ -453,10 +437,6 @@ class MySQLRouter {
    */
   void set_default_config_files(const char *locations) noexcept;
 
-  void bootstrap(const std::string &program_name,
-                 const std::string &metadata_server_uri,
-                 const std::string &plugin_folder = "");
-
   /*
    * @brief returns id of the router.
    *
@@ -467,28 +447,6 @@ class MySQLRouter {
   void init_keyring(mysql_harness::Config &config);
 
   void init_dynamic_state(mysql_harness::Config &config);
-
-  /**
-   * @brief Initializes keyring using master-key-reader and master-key-writer.
-   *
-   * @throw MasterKeyReadError
-   */
-  void init_keyring_using_external_facility(mysql_harness::Config &config);
-
-  /**
-   * @brief Initializes keyring using master key file.
-   *
-   * @throw std::runtime_error
-   */
-  void init_keyring_using_master_key_file();
-
-  /**
-   * @brief Initializes keyring using password read from STDIN.
-   *
-   * @throw std::runtime_error
-   */
-  void init_keyring_using_prompted_password();
-
   // throws std::runtime_error
   void init_loader(mysql_harness::LoaderConfig &config);
 
@@ -496,8 +454,6 @@ class MySQLRouter {
   mysql_harness::LoaderConfig *make_config(
       const std::map<std::string, std::string> params,
       const std::vector<std::string> &config_files);
-
-  std::map<std::string, std::string> get_default_paths() const;
 
   /** @brief Tuple describing the MySQL Router version, with major, minor and
    * patch level **/
@@ -510,9 +466,16 @@ class MySQLRouter {
   /** @brief Vector with configuration files passed through command line
    * arguments **/
   std::vector<std::string> config_files_;
+
   /** @brief PID file location **/
   std::string pid_file_path_;
   bool pid_file_created_{false};
+
+  /** Request TLS material reload in a running Router and exit. */
+  bool reload_tls_{false};
+  std::string reload_tls_pid_;
+  std::optional<long long> reload_tls_target_pid_;
+  std::string reload_tls_service_name_;
 
   /** @brief CmdArgHandler object handling command line arguments **/
   CmdArgHandler arg_handler_;
@@ -523,25 +486,6 @@ class MySQLRouter {
   /** @brief Whether we are showing information on command line, for example,
    * using --help or --version **/
   bool showing_info_;
-  /**
-   * @brief Value of the argument passed to the -B or --bootstrap
-   *        command line option for bootstrapping.
-   */
-  std::string bootstrap_uri_;
-  /**
-   * @brief Valueof the argument passed to the --directory command line option
-   */
-  std::string bootstrap_directory_;
-  /**
-   * @brief key/value map of additional configuration options for bootstrap
-   */
-  std::map<std::string, std::string> bootstrap_options_;
-
-  /**
-   * @brief key/list-of-values map of additional configuration options for
-   * bootstrap
-   */
-  std::map<std::string, std::vector<std::string>> bootstrap_multivalue_options_;
 
   /**
    * Path to origin of executable.
@@ -551,7 +495,7 @@ class MySQLRouter {
    */
   mysql_harness::Path origin_;
 
-  KeyringInfo keyring_info_;
+  KeyringHandler keyring_;
 
   std::ostream &out_stream_;
   std::ostream &err_stream_;
@@ -572,20 +516,16 @@ class MySQLRouter {
 
   /** @brief Pointer to the object to be used to perform system specific
    * user-related operations **/
-  mysqlrouter::SysUserOperationsBase *sys_user_operations_;
+  mysqlrouter::SysUserOperationsBase *sys_user_operations_ = nullptr;
 #endif
 
   mysql_harness::SignalHandler signal_handler_;
 
+  MySQLRouterConf bootstrapper_;
 #ifdef FRIEND_TEST
   FRIEND_TEST(Bug24909259, PasswordPrompt_plain);
   FRIEND_TEST(Bug24909259, PasswordPrompt_keyed);
 #endif
-};
-
-class silent_exception : public std::exception {
- public:
-  silent_exception() : std::exception() {}
 };
 
 /** @brief Expose the configured application-level options (the ones

@@ -35,7 +35,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA */
 #include <openssl/evp.h>
 
 #include <cstdint>
+#include <memory>
 #include "my_dbug.h"  // DBUG instrumentation  NOLINT(build/include_subdir)
+#include "my_ssl_algo_cache.h"
 
 namespace xcl {
 namespace sha256_password {
@@ -98,11 +100,7 @@ bool SHA256_digest::retrieve_digest(unsigned char *digest,
     return true;
   }
   m_ok = EVP_DigestFinal_ex(md_context, m_digest, nullptr);
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-  EVP_MD_CTX_cleanup(md_context);
-#else  /* OPENSSL_VERSION_NUMBER < 0x10100000L */
   EVP_MD_CTX_reset(md_context);
-#endif /* OPENSSL_VERSION_NUMBER < 0x10100000L */
   memcpy(digest, m_digest, length);
   return !m_ok;
 }
@@ -130,8 +128,8 @@ void SHA256_digest::init() {
     return;
   }
 
-  m_ok =
-      static_cast<bool>(EVP_DigestInit_ex(md_context, EVP_sha256(), nullptr));
+  m_ok = static_cast<bool>(
+      EVP_DigestInit_ex(md_context, my_EVP_sha256(), nullptr));
 
   if (!m_ok) {
     EVP_MD_CTX_destroy(md_context);
@@ -162,7 +160,7 @@ Generate_scramble::Generate_scramble(
     : m_src(source), m_rnd(rnd), m_digest_type(digest_type) {
   switch (m_digest_type) {
     case Digest_info::SHA256_DIGEST: {
-      m_digest_generator.reset(new SHA256_digest());
+      m_digest_generator = std::make_unique<SHA256_digest>();
       m_digest_length = CACHING_SHA2_DIGEST_LENGTH;
       break;
     }
@@ -279,8 +277,8 @@ bool generate_sha256_scramble(unsigned char *out_scramble,
                               const std::size_t src_size, const char *salt,
                               const std::size_t salt_size) {
   DBUG_TRACE;
-  std::string source(src, src_size);
-  std::string random(salt, salt_size);
+  std::string const source(src, src_size);
+  std::string const random(salt, salt_size);
 
   sha256_password::Generate_scramble scramble_generator(source, random);
   if (scramble_generator.scramble(out_scramble, scramble_size)) {

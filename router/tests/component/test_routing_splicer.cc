@@ -24,10 +24,16 @@
 */
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <string>
 #include <thread>
+
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/stat.h>
+#endif
 
 #include <gmock/gmock-matchers.h>
 #include <gmock/gmock.h>
@@ -49,12 +55,24 @@
 #include "router/src/routing/tests/mysql_client.h"
 #include "router_component_test.h"  // ProcessManager
 #include "router_component_testutils.h"
+#include "test/temp_directory.h"
 
 using namespace std::string_literals;
 using namespace std::chrono_literals;
 
 class SplicerTest : public RouterComponentTest {
  protected:
+  template <class Predicate>
+  bool wait_for_condition(Predicate predicate,
+                          std::chrono::milliseconds timeout) {
+    const auto end = std::chrono::steady_clock::now() + timeout;
+    do {
+      if (predicate()) return true;
+      std::this_thread::sleep_for(20ms);
+    } while (std::chrono::steady_clock::now() < end);
+    return predicate();
+  }
+
   TempDirectory conf_dir_;
   const std::string mock_server_host_{"127.0.0.1"s};
   const std::string router_host_{"127.0.0.1"s};
@@ -68,8 +86,8 @@ TEST_F(SplicerTest, ssl_mode_default_passthrough) {
   const auto server_port = port_pool_.get_next_available();
   const auto router_port = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-  launch_mysql_server_mock(mock_file, server_port);
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
 
   auto config = mysql_harness::join(
       std::vector<std::string>{mysql_harness::ConfigBuilder::build_section(
@@ -92,8 +110,8 @@ TEST_F(SplicerTest, ssl_mode_default_preferred) {
   const auto server_port = port_pool_.get_next_available();
   const auto router_port = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-  launch_mysql_server_mock(mock_file, server_port);
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
 
   auto config = mysql_harness::join(
       std::vector<std::string>{mysql_harness::ConfigBuilder::build_section(
@@ -113,6 +131,487 @@ TEST_F(SplicerTest, ssl_mode_default_preferred) {
   EXPECT_TRUE(wait_for_port_ready(router_port));
 }
 
+#ifndef _WIN32
+TEST_F(SplicerTest, tls_listener_survives_sighup) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
+
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "required"},
+       {"client_ssl_key", valid_ssl_key_},
+       {"client_ssl_cert", valid_ssl_cert_}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  EXPECT_TRUE(wait_for_port_ready(router_port));
+}
+
+TEST_F(SplicerTest, tls_passthrough_does_not_register_reload_owner) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "PASSTHROUGH"},
+       {"server_ssl_mode", "AS_CLIENT"}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  const auto log_path = router.get_logfile_path();
+  std::filesystem::rename(log_path, log_path + ".1");
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(
+      wait_for_condition([&] { return std::filesystem::exists(log_path); },
+                         std::chrono::seconds{2}));
+  std::this_thread::sleep_for(100ms);
+  EXPECT_THAT(router.get_logfile_content(),
+              ::testing::Not(::testing::HasSubstr(
+                  "TLS reload succeeded for 'routing client connections'")));
+}
+
+TEST_F(SplicerTest, tls_listener_keeps_previous_context_on_invalid_pem) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+  const auto cert_path = conf_dir_.name() + "/reload-cert.pem";
+  const auto key_path = conf_dir_.name() + "/reload-key.pem";
+  const auto initial_cert = SSL_TEST_DATA_DIR "/server-cert.pem";
+  const auto initial_key = SSL_TEST_DATA_DIR "/server-key.pem";
+  std::filesystem::copy_file(initial_cert, cert_path);
+  std::filesystem::copy_file(initial_key, key_path);
+
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "required"},
+       {"client_ssl_key", key_path},
+       {"client_ssl_cert", cert_path},
+       {"server_ssl_mode", "DISABLED"}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  mysqlrouter::MySQLSession existing_session;
+  existing_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                   SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  ASSERT_NO_THROW(existing_session.connect(router_host_, router_port,
+                                           "someuser", "somepass", "", ""));
+
+  std::ofstream cert{cert_path, std::ios::trunc};
+  cert << "not a PEM certificate\n";
+  cert.close();
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_log_contains(
+      router, "TLS reload failed for 'routing client connections':", 2s));
+
+  const auto connect_with_previous_context = [&] {
+    EXPECT_EQ(0, existing_session.ping());
+    mysqlrouter::MySQLSession new_session;
+    new_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+    ASSERT_NO_THROW(new_session.connect(router_host_, router_port, "someuser",
+                                        "somepass", "", ""));
+  };
+  ASSERT_NO_FATAL_FAILURE(connect_with_previous_context());
+
+  const auto wait_for_failure_count = [&](std::size_t expected) {
+    return wait_for_condition(
+        [&] {
+          return count_str_occurences(
+                     router.get_logfile_content(),
+                     "TLS reload failed for 'routing client connections':") >=
+                 expected;
+        },
+        2s);
+  };
+
+  std::filesystem::copy_file(initial_cert, cert_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/ecdsa_certs/server-key.pem",
+                             key_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_for_failure_count(2));
+  ASSERT_NO_FATAL_FAILURE(connect_with_previous_context());
+
+  std::filesystem::copy_file(initial_key, key_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  const auto missing_cert = cert_path + ".missing";
+  std::filesystem::rename(cert_path, missing_cert);
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_for_failure_count(3));
+  ASSERT_NO_FATAL_FAILURE(connect_with_previous_context());
+  std::filesystem::rename(missing_cert, cert_path);
+
+  ASSERT_EQ(0, ::chmod(cert_path.c_str(), 0));
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_for_failure_count(4));
+  ASSERT_NO_FATAL_FAILURE(connect_with_previous_context());
+  ASSERT_EQ(0, ::chmod(cert_path.c_str(), S_IRUSR | S_IWUSR));
+}
+
+TEST_F(SplicerTest, tls_listener_accepts_replaced_cert_and_key) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+  const auto cert_path = conf_dir_.name() + "/reload-cert.pem";
+  const auto key_path = conf_dir_.name() + "/reload-key.pem";
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/server-cert.pem", cert_path);
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/server-key.pem", key_path);
+
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "required"},
+       {"client_ssl_key", key_path},
+       {"client_ssl_cert", cert_path},
+       {"server_ssl_mode", "DISABLED"}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  mysqlrouter::MySQLSession existing_session;
+  existing_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                   SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  ASSERT_NO_THROW(existing_session.connect(router_host_, router_port,
+                                           "someuser", "somepass", "", ""));
+
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/ecdsa_certs/server-cert.pem",
+                             cert_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/ecdsa_certs/server-key.pem",
+                             key_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  const auto log_path = router.get_logfile_path();
+  const auto rotated_log_path = log_path + ".1";
+  std::filesystem::rename(log_path, rotated_log_path);
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_log_contains(
+      router, "TLS reload succeeded for 'routing client connections'", 2s));
+  EXPECT_TRUE(std::filesystem::exists(log_path));
+  EXPECT_TRUE(std::filesystem::exists(rotated_log_path));
+
+  // A connection that completed its handshake before the reload keeps its TLS
+  // generation. New handshakes must observe the replacement certificate.
+  EXPECT_EQ(0, existing_session.ping());
+
+  mysqlrouter::MySQLSession old_ca_session;
+  old_ca_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                 SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  EXPECT_THROW(old_ca_session.connect(router_host_, router_port, "someuser",
+                                      "somepass", "", ""),
+               mysqlrouter::MySQLSession::Error);
+
+  mysqlrouter::MySQLSession new_ca_session;
+  new_ca_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                 SSL_TEST_DATA_DIR "/ecdsa_certs/cacert.pem",
+                                 "", "", "");
+  ASSERT_NO_THROW(new_ca_session.connect(router_host_, router_port, "someuser",
+                                         "somepass", "", ""));
+}
+
+TEST_F(SplicerTest, inbound_tls_publishes_replaced_ca) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+  const auto ca_path = conf_dir_.name() + "/reload-client-ca.pem";
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/cacert.pem", ca_path);
+
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "REQUIRED"},
+       {"client_ssl_key", SSL_TEST_DATA_DIR "/server-key.pem"},
+       {"client_ssl_cert", SSL_TEST_DATA_DIR "/server-cert.pem"},
+       {"client_ssl_ca", ca_path},
+       {"server_ssl_mode", "DISABLED"}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  mysqlrouter::MySQLSession existing_session;
+  existing_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                   SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  existing_session.set_ssl_cert(SSL_TEST_DATA_DIR "/client-cert.pem",
+                                SSL_TEST_DATA_DIR "/client-key.pem");
+  ASSERT_NO_THROW(existing_session.connect(router_host_, router_port,
+                                           "someuser", "somepass", "", ""));
+
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/crl-ca-cert.pem", ca_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_log_contains(
+      router, "TLS reload succeeded for 'routing client connections'", 2s));
+
+  EXPECT_EQ(0, existing_session.ping());
+  mysqlrouter::MySQLSession old_client;
+  old_client.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                             SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  old_client.set_ssl_cert(SSL_TEST_DATA_DIR "/client-cert.pem",
+                          SSL_TEST_DATA_DIR "/client-key.pem");
+  EXPECT_THROW(old_client.connect(router_host_, router_port, "someuser",
+                                  "somepass", "", ""),
+               mysqlrouter::MySQLSession::Error);
+
+  mysqlrouter::MySQLSession new_client;
+  new_client.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                             SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  new_client.set_ssl_cert(SSL_TEST_DATA_DIR "/crl-client-cert.pem",
+                          SSL_TEST_DATA_DIR "/crl-client-key.pem");
+  ASSERT_NO_THROW(new_client.connect(router_host_, router_port, "someuser",
+                                     "somepass", "", ""));
+}
+
+TEST_F(SplicerTest, inbound_tls_publishes_replaced_crl) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+  const auto crl_path = conf_dir_.name() + "/reload-client-crl.pem";
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/crl-client-revoked.crl",
+                             crl_path);
+
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "REQUIRED"},
+       {"client_ssl_key", SSL_TEST_DATA_DIR "/server-key.pem"},
+       {"client_ssl_cert", SSL_TEST_DATA_DIR "/server-cert.pem"},
+       {"client_ssl_ca", SSL_TEST_DATA_DIR "/crl-ca-cert.pem"},
+       {"client_ssl_crl", crl_path},
+       {"server_ssl_mode", "DISABLED"}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  mysqlrouter::MySQLSession existing_session;
+  existing_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                   SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  existing_session.set_ssl_cert(
+      SSL_TEST_DATA_DIR "/crl-server-revoked-cert.pem",
+      SSL_TEST_DATA_DIR "/crl-server-revoked-key.pem");
+  ASSERT_NO_THROW(existing_session.connect(router_host_, router_port,
+                                           "someuser", "somepass", "", ""));
+
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/crl-server-revoked.crl",
+                             crl_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_log_contains(
+      router, "TLS reload succeeded for 'routing client connections'", 2s));
+
+  EXPECT_EQ(0, existing_session.ping());
+  mysqlrouter::MySQLSession revoked_client;
+  revoked_client.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                                 SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  revoked_client.set_ssl_cert(SSL_TEST_DATA_DIR "/crl-server-revoked-cert.pem",
+                              SSL_TEST_DATA_DIR "/crl-server-revoked-key.pem");
+  EXPECT_THROW(revoked_client.connect(router_host_, router_port, "someuser",
+                                      "somepass", "", ""),
+               mysqlrouter::MySQLSession::Error);
+
+  mysqlrouter::MySQLSession valid_client;
+  valid_client.set_ssl_options(mysql_ssl_mode::SSL_MODE_VERIFY_CA, "", "",
+                               SSL_TEST_DATA_DIR "/cacert.pem", "", "", "");
+  valid_client.set_ssl_cert(SSL_TEST_DATA_DIR "/crl-client-cert.pem",
+                            SSL_TEST_DATA_DIR "/crl-client-key.pem");
+  ASSERT_NO_THROW(valid_client.connect(router_host_, router_port, "someuser",
+                                       "somepass", "", ""));
+}
+
+TEST_F(SplicerTest, outbound_tls_keeps_cached_context_on_invalid_reload) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+  const auto ca_path = conf_dir_.name() + "/reload-ca.pem";
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/cacert.pem", ca_path);
+
+  auto mock_args =
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args();
+  for (const auto &[option, value] :
+       std::initializer_list<std::pair<std::string, std::string>>{
+           {"--ssl-cert", SSL_TEST_DATA_DIR "/server-cert.pem"},
+           {"--ssl-key", SSL_TEST_DATA_DIR "/server-key.pem"},
+           {"--ssl-mode", "PREFERRED"}}) {
+    mock_args.emplace_back(option);
+    mock_args.emplace_back(value);
+  }
+  mock_server_spawner().spawn(mock_args);
+
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "REQUIRED"},
+       {"client_ssl_key", valid_ssl_key_},
+       {"client_ssl_cert", valid_ssl_cert_},
+       {"server_ssl_mode", "REQUIRED"},
+       {"server_ssl_verify", "VERIFY_CA"},
+       {"server_ssl_ca", ca_path}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  const auto connect = [&] {
+    mysqlrouter::MySQLSession session;
+    session.set_ssl_options(mysql_ssl_mode::SSL_MODE_REQUIRED, "", "", "", "",
+                            "", "");
+    ASSERT_NO_THROW(session.connect(router_host_, router_port, "someuser",
+                                    "somepass", "", ""));
+    session.disconnect();
+  };
+  ASSERT_NO_FATAL_FAILURE(connect());
+
+  std::ofstream ca{ca_path, std::ios::trunc};
+  ca << "not a PEM certificate\n";
+  ca.close();
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  std::this_thread::sleep_for(1s);
+  EXPECT_THAT(router.get_logfile_content(),
+              ::testing::HasSubstr(
+                  "TLS reload failed for 'routing server connections'"));
+  ASSERT_NO_FATAL_FAILURE(connect());
+}
+
+TEST_F(SplicerTest, outbound_tls_publishes_replaced_ca_without_crl) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+  const auto ca_path = conf_dir_.name() + "/reload-positive-ca.pem";
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/cacert.pem", ca_path);
+
+  auto mock_args =
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args();
+  for (const auto &[option, value] :
+       std::initializer_list<std::pair<std::string, std::string>>{
+           {"--ssl-cert", SSL_TEST_DATA_DIR "/server-cert.pem"},
+           {"--ssl-key", SSL_TEST_DATA_DIR "/server-key.pem"},
+           {"--ssl-mode", "PREFERRED"}}) {
+    mock_args.emplace_back(option);
+    mock_args.emplace_back(value);
+  }
+  mock_server_spawner().spawn(mock_args);
+
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "REQUIRED"},
+       {"client_ssl_key", valid_ssl_key_},
+       {"client_ssl_cert", valid_ssl_cert_},
+       {"server_ssl_mode", "REQUIRED"},
+       {"server_ssl_verify", "VERIFY_CA"},
+       {"server_ssl_ca", ca_path}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  mysqlrouter::MySQLSession existing_session;
+  existing_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_REQUIRED, "", "",
+                                   "", "", "", "");
+  ASSERT_NO_THROW(existing_session.connect(router_host_, router_port,
+                                           "someuser", "somepass", "", ""));
+
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/ecdsa_certs/cacert.pem",
+                             ca_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_log_contains(
+      router, "TLS reload succeeded for 'routing server connections'", 2s));
+
+  EXPECT_EQ(0, existing_session.ping());
+  mysqlrouter::MySQLSession new_session;
+  new_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_REQUIRED, "", "", "", "",
+                              "", "");
+  EXPECT_THROW(new_session.connect(router_host_, router_port, "someuser",
+                                   "somepass", "", ""),
+               mysqlrouter::MySQLSession::Error);
+}
+
+TEST_F(SplicerTest, outbound_tls_publishes_replaced_crl) {
+  const auto server_port = port_pool_.get_next_available();
+  const auto router_port = port_pool_.get_next_available();
+  const auto crl_path = conf_dir_.name() + "/reload-crl.pem";
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/crl-client-revoked.crl",
+                             crl_path);
+
+  auto mock_args =
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args();
+  for (const auto &[option, value] :
+       std::initializer_list<std::pair<std::string, std::string>>{
+           {"--ssl-cert", SSL_TEST_DATA_DIR "/crl-server-revoked-cert.pem"},
+           {"--ssl-key", SSL_TEST_DATA_DIR "/crl-server-revoked-key.pem"},
+           {"--ssl-mode", "PREFERRED"}}) {
+    mock_args.emplace_back(option);
+    mock_args.emplace_back(value);
+  }
+  mock_server_spawner().spawn(mock_args);
+
+  const auto config = mysql_harness::ConfigBuilder::build_section(
+      "routing",
+      {{"bind_port", std::to_string(router_port)},
+       {"destinations", mock_server_host_ + ":" + std::to_string(server_port)},
+       {"routing_strategy", "round-robin"},
+       {"client_ssl_mode", "REQUIRED"},
+       {"client_ssl_key", valid_ssl_key_},
+       {"client_ssl_cert", valid_ssl_cert_},
+       {"server_ssl_mode", "REQUIRED"},
+       {"server_ssl_verify", "VERIFY_CA"},
+       {"server_ssl_ca", SSL_TEST_DATA_DIR "/crl-ca-cert.pem"},
+       {"server_ssl_crl", crl_path}});
+  const auto conf_file = create_config_file(conf_dir_.name(), config);
+  auto &router = launch_router({"-c", conf_file}, EXIT_SUCCESS, true, false);
+  ASSERT_TRUE(wait_for_port_ready(router_port));
+
+  mysqlrouter::MySQLSession existing_session;
+  existing_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_REQUIRED, "", "",
+                                   "", "", "", "");
+  ASSERT_NO_THROW(existing_session.connect(router_host_, router_port,
+                                           "someuser", "somepass", "", ""));
+
+  std::filesystem::copy_file(SSL_TEST_DATA_DIR "/crl-server-revoked.crl",
+                             crl_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_EQ(0, ::kill(router.get_pid(), SIGHUP));
+  ASSERT_TRUE(wait_log_contains(
+      router, "TLS reload succeeded for 'routing server connections'", 2s));
+
+  EXPECT_EQ(0, existing_session.ping());
+  mysqlrouter::MySQLSession new_session;
+  new_session.set_ssl_options(mysql_ssl_mode::SSL_MODE_REQUIRED, "", "", "", "",
+                              "", "");
+  EXPECT_THROW(new_session.connect(router_host_, router_port, "someuser",
+                                   "somepass", "", ""),
+               mysqlrouter::MySQLSession::Error);
+}
+#endif
+
 /**
  * check metadata-cache handles broken hostnames in metadata.
  *
@@ -124,10 +623,10 @@ TEST_F(SplicerTest, invalid_metadata) {
   const auto router_port = port_pool_.get_next_available();
 
   SCOPED_TRACE("// start mock-server with TLS enabled");
-  const std::string mock_file =
-      get_data_dir().join("metadata_broken_hostname.js").str();
-  auto mock_server_args =
-      mysql_server_mock_cmdline_args(mock_file, server_port);
+
+  auto mock_server_args = mock_server_cmdline("metadata_broken_hostname.js")
+                              .port(server_port)
+                              .args();
 
   for (const auto &arg :
        std::vector<std::string>{"--ssl-cert"s, valid_ssl_cert_,  //
@@ -136,7 +635,7 @@ TEST_F(SplicerTest, invalid_metadata) {
     mock_server_args.push_back(arg);
   }
 
-  launch_mysql_server_mock(mock_server_args, server_port);
+  mock_server_spawner().spawn(mock_server_args);
 
   SCOPED_TRACE("// start router with TLS enabled");
   auto config = mysql_harness::join(
@@ -146,7 +645,7 @@ TEST_F(SplicerTest, invalid_metadata) {
               {
                   {"bind_port", std::to_string(router_port)},
                   {"destinations",
-                   "metadata-cache://somecluster/default?role=PRIMARY"},
+                   "metadata-cache://test/default?role=PRIMARY"},
                   {"routing_strategy", "round-robin"},
                   {"client_ssl_mode", "required"},
                   {"client_ssl_key", valid_ssl_key_},
@@ -220,11 +719,8 @@ TEST_F(SplicerTest, invalid_metadata) {
     } catch (const mysqlrouter::MySQLSession::Error &e) {
       // connect failed eventually.
       // depending on the timing this cand also be "SSL connection aborted"
-      // openssl 1.1.1: 2013
-      // openssl 1.0.2: 2026
       EXPECT_THAT(e.code(),
-                  ::testing::AnyOf(::testing::Eq(2003), ::testing::Eq(2013),
-                                   ::testing::Eq(2026)));
+                  ::testing::AnyOf(::testing::Eq(2003), ::testing::Eq(2013)));
     }
   }
 
@@ -255,8 +751,8 @@ TEST_P(SplicerFailParamTest, fails) {
   const auto server_port = port_pool_.get_next_available();
   const auto router_port = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-  launch_mysql_server_mock(mock_file, server_port);
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
 
   std::string mock_server_host{"127.0.0.1"s};
 
@@ -401,16 +897,9 @@ const SplicerFailParam splicer_fail_params[] = {
          {"client_ssl_curves", "not-a-curve"},
      },
      [](const std::vector<std::string> &output_lines) {
-#if (OPENSSL_VERSION_NUMBER >= 0x1000200fL)
        ASSERT_THAT(output_lines,
                    ::testing::Contains(::testing::HasSubstr(
                        "setting client_ssl_curves=not-a-curve failed")));
-#else
-       ASSERT_THAT(output_lines,
-                   ::testing::Contains(::testing::HasSubstr(
-                       "setting client_ssl_curves is not supported by the ssl "
-                       "library, it should stay unset")));
-#endif
      }},
     {"client_ssl_curves_p521r1_and_unknown",  // RT2_CIPHERS_RECOGNISED_06
      {
@@ -419,17 +908,10 @@ const SplicerFailParam splicer_fail_params[] = {
          {"client_ssl_curves", "secp521r1:not-a-curve"},
      },
      [](const std::vector<std::string> &output_lines) {
-#if (OPENSSL_VERSION_NUMBER >= 0x1000200fL)
        ASSERT_THAT(
            output_lines,
            ::testing::Contains(::testing::HasSubstr(
                "setting client_ssl_curves=secp521r1:not-a-curve failed")));
-#else
-       ASSERT_THAT(output_lines,
-                   ::testing::Contains(::testing::HasSubstr(
-                       "setting client_ssl_curves is not supported by the ssl "
-                       "library, it should stay unset")));
-#endif
      }},
     {"server_ssl_ca_not_exists",  // RT2_ARGS_PATHS_INVALID_04
      {
@@ -484,33 +966,6 @@ const SplicerFailParam splicer_fail_params[] = {
                                      "setting server_ssl_curves")));
      }},
 
-#if 0
-    // some openssl fail with "no match" if one specifies an unknown cipher
-    // some others don't.
-    //
-    // ubuntu 20.04: openssl 1.1.1f: fails
-    // ubuntu 18.04: openssl 1.1.1: ignores
-    // debian9     : openssl 1.1.0: fails
-    // el6         : openssl 1.0.1: fails
-    //
-    //
-    {"client_ssl_cipher_no_match",  // RT2_CIPHERS_UNKNOWN_01
-     {
-         {"client_ssl_key", SSL_TEST_DATA_DIR "/server-key-sha512.pem"},
-         {"client_ssl_cert", SSL_TEST_DATA_DIR "/server-cert-sha512.pem"},
-         {"client_ssl_cipher", "-ALL:unknown"},
-     },
-     [](const std::vector<std::string> &output_lines) {
-#if (OPENSSL_VERSION_NUMBER >= 0x1000200fL)
-       // openssl 1.0.1 doesn't fail on unknown ciphers.
-       ASSERT_THAT(output_lines, ::testing::Contains(::testing::HasSubstr(
-                                     "setting client_ssl_cipher")));
-#else
-       // unused
-       (void)output_lines;
-#endif
-     }},
-#endif
     {"server_ssl_capath_not_exists",  // RT2_ARGS_PATHS_INVALID_05,
                                       // RT2_CAPATH_BAD_03
                                       // RT2_CAPATH_CRLPATH_VALID_02
@@ -612,16 +1067,9 @@ const SplicerFailParam splicer_fail_params[] = {
          {"server_ssl_curves", "not-a-curve"},
      },
      [](const std::vector<std::string> &output_lines) {
-#if (OPENSSL_VERSION_NUMBER >= 0x1000200fL)
        ASSERT_THAT(output_lines,
                    ::testing::Contains(::testing::HasSubstr(
                        "setting server_ssl_curves=not-a-curve failed")));
-#else
-       ASSERT_THAT(output_lines, ::testing::Contains(::testing::HasSubstr(
-                                     "setting server_ssl_curves=not-a-curve is "
-                                     "not supported by the ssl "
-                                     "library, it should stay unset")));
-#endif
      }},
     {"server_crl_bad",  // RT2_CRL_BAD_02
      {
@@ -677,21 +1125,20 @@ TEST_P(SplicerConnectParamTest, check) {
   const auto server_port = port_pool_.get_next_available();
   const auto router_port = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-
   auto mock_server_cmdline_args =
-      mysql_server_mock_cmdline_args(mock_file, server_port);
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args();
 
-  std::string mock_server_prefix{"mock_server::"};
+  const std::string_view mock_server_prefix("mock_server::");
 
-  for (const auto &arg : GetParam().cmdline_opts) {
-    if (arg.first.substr(0, mock_server_prefix.size()) == mock_server_prefix) {
+  for (const auto &[key, value] : GetParam().cmdline_opts) {
+    if (key.substr(0, mock_server_prefix.size()) == mock_server_prefix) {
       mock_server_cmdline_args.emplace_back(
-          arg.first.substr(mock_server_prefix.size()));
-      mock_server_cmdline_args.emplace_back(arg.second);
+          key.substr(mock_server_prefix.size()));
+      mock_server_cmdline_args.emplace_back(value);
     }
   }
-  launch_mysql_server_mock(mock_server_cmdline_args, server_port);
+
+  mock_server_spawner().spawn(mock_server_cmdline_args);
 
   const std::string destination("localhost:" + std::to_string(server_port));
 
@@ -1284,8 +1731,6 @@ INSTANTIATE_TEST_SUITE_P(ServerPlain, SplicerConnectParamTest,
                            return p.test_name;
                          });
 
-#if (OPENSSL_VERSION_NUMBER >= 0x1000200fL)
-// enable tests for curves with openssl 1.0.2 and later
 const SplicerConnectParam splicer_connect_openssl_102_params[] = {
     {"client_ssl_curves_p521r1",  // RT2_CIPHERS_RECOGNISED_02
      {
@@ -1379,7 +1824,6 @@ INSTANTIATE_TEST_SUITE_P(ServerPlainOpenssl102, SplicerConnectParamTest,
                            auto p = info.param;
                            return p.test_name;
                          });
-#endif
 
 const SplicerConnectParam splicer_connect_tls_params[] = {
     {"server_tlsv12_only",
@@ -1863,8 +2307,8 @@ TEST_F(SplicerTest, classic_protocol_default_preferred_as_client) {
   const auto server_port = port_pool_.get_next_available();
   const auto router_port = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-  launch_mysql_server_mock(mock_file, server_port);
+  mock_server_spawner().spawn(
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args());
 
   auto config = mysql_harness::join(
       std::vector<std::string>{mysql_harness::ConfigBuilder::build_section(
@@ -1921,25 +2365,23 @@ TEST_P(SplicerParamTest, classic_protocol) {
   const auto server_port = port_pool_.get_next_available();
   const auto router_port = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-
   auto mock_server_cmdline_args =
-      mysql_server_mock_cmdline_args(mock_file, server_port);
+      mock_server_cmdline("tls_endpoint.js").port(server_port).args();
 
   // enable SSL support on the mock-server.
   if (GetParam().mock_ssl_mode != mysql_ssl_mode::SSL_MODE_DISABLED) {
-    std::initializer_list<std::pair<const char *, const char *>> mock_opts = {
-        {"--ssl-cert", SSL_TEST_DATA_DIR "crl-server-cert.pem"},
-        {"--ssl-key", SSL_TEST_DATA_DIR "crl-server-key.pem"},
-        {"--ssl-mode", "PREFERRED"}};
+    std::initializer_list<std::pair<std::string_view, std::string_view>>
+        mock_opts = {{"--ssl-cert", SSL_TEST_DATA_DIR "crl-server-cert.pem"},
+                     {"--ssl-key", SSL_TEST_DATA_DIR "crl-server-key.pem"},
+                     {"--ssl-mode", "PREFERRED"}};
 
-    for (const auto &arg : mock_opts) {
-      mock_server_cmdline_args.emplace_back(arg.first);
-      mock_server_cmdline_args.emplace_back(arg.second);
+    for (const auto &[key, value] : mock_opts) {
+      mock_server_cmdline_args.emplace_back(key);
+      mock_server_cmdline_args.emplace_back(value);
     }
   }
 
-  launch_mysql_server_mock(mock_server_cmdline_args, server_port);
+  mock_server_spawner().spawn(mock_server_cmdline_args);
 
   const std::string destination(mock_server_host_ + ":" +
                                 std::to_string(server_port));
@@ -2042,7 +2484,169 @@ TEST_P(SplicerParamTest, classic_protocol) {
       expected_code = 2026;
     }
 
-    EXPECT_THAT(expected_code, e.code()) << e.what();
+    EXPECT_EQ(e.code(), expected_code) << e.what();
+  }
+}
+
+/**
+ * classic protocol connections over unix-socket.
+ */
+TEST_P(SplicerParamTest, classic_protocol_unix_socket) {
+  RecordProperty("Worklog", "16582");
+  const auto router_port = port_pool_.get_next_available();
+
+  TempDirectory tmp_dir;
+
+  std::string server_socket_path =
+      mysql_harness::Path(tmp_dir.name()).join("mock_server.sock").str();
+
+  auto mock_server_cmdline_args =
+      mock_server_cmdline("tls_endpoint.js").socket(server_socket_path).args();
+
+  // enable SSL support on the mock-server.
+  if (GetParam().mock_ssl_mode != mysql_ssl_mode::SSL_MODE_DISABLED) {
+    std::initializer_list<std::pair<std::string_view, std::string_view>>
+        mock_opts = {{"--ssl-cert", SSL_TEST_DATA_DIR "crl-server-cert.pem"},
+                     {"--ssl-key", SSL_TEST_DATA_DIR "crl-server-key.pem"},
+                     {"--ssl-mode", "PREFERRED"}};
+
+    for (const auto &[key, value] : mock_opts) {
+      mock_server_cmdline_args.emplace_back(key);
+      mock_server_cmdline_args.emplace_back(value);
+    }
+  }
+
+  mock_server_spawner().spawn(mock_server_cmdline_args);
+
+  const std::string destination("local://" + server_socket_path);
+  const std::string mock_username = "someuser";
+  const std::string mock_password = "somepass";
+
+  auto config = mysql_harness::join(
+      std::vector<std::string>{mysql_harness::ConfigBuilder::build_section(
+          "routing",
+          {
+              {"bind_port", std::to_string(router_port)},
+              {"destinations", destination},
+              {"routing_strategy", "round-robin"},
+              {"client_ssl_key", valid_ssl_key_},
+              {"client_ssl_cert", valid_ssl_cert_},
+              {"client_ssl_mode",
+               ssl_mode_to_string(GetParam().client_ssl_mode)},
+              {"server_ssl_mode",
+               ssl_mode_to_string(GetParam().server_ssl_mode)},
+          })},
+      "");
+  auto conf_file = create_config_file(conf_dir_.name(), config);
+#ifdef _WIN32
+  RecordProperty("RequirementId", "FR1.1");
+  RecordProperty("Description",
+                 "Router MUST fail to start if 'routing.destinations' is "
+                 "contains a 'local:' URI on windows.");
+
+  // expect fail to start on windows.
+  auto &proc = router_spawner()
+                   .expected_exit_code(1)
+                   .wait_for_sync_point(Spawner::SyncPoint::NONE)
+                   .wait_for_notify_ready(-1s)
+                   .spawn({"-c", conf_file});
+
+  proc.wait_for_exit();
+
+  EXPECT_THAT(proc.get_logfile_content(),
+              ::testing::HasSubstr("option destinations in [routing"));
+
+  return;
+#else
+  RecordProperty("RequirementId", "FR4");
+  RecordProperty("Description",
+                 "If 'server_ssl_mode' is 'PREFERRED', server-connections over "
+                 "unix-domain sockets MUST be unencrypted");
+
+  router_spawner().spawn({"-c", conf_file});
+#endif
+
+  mysqlrouter::MySQLSession sess;
+
+  sess.set_ssl_options(GetParam().my_ssl_mode,
+                       "",  // tls-version
+                       "",  // cipher
+                       "",  // ca
+                       "",  // capath
+                       "",  // crl
+                       ""   // crlpath
+  );
+
+  try {
+    SCOPED_TRACE("// connection to router");
+    sess.connect(router_host_, router_port,
+                 mock_username,  // user
+                 mock_password,  // pass
+                 "",             // socket
+                 ""              // schema
+    );
+
+    EXPECT_THAT(GetParam().expected_success, 0)
+        << "expected connect to fail, but it succeeded.";
+
+    const bool is_encrypted{sess.ssl_cipher() != nullptr};
+
+    SCOPED_TRACE("// checking connection is (not) encrypted");
+    EXPECT_EQ(is_encrypted, GetParam().expect_client_encrypted);
+
+    SCOPED_TRACE("// checking server's ssl_cipher");
+    try {
+      const auto row = sess.query_one("show status like 'ssl_cipher'");
+      ASSERT_TRUE(row) << "<show status like 'ssl_cipher'> returned no row";
+      ASSERT_EQ(row->size(), 2);
+
+      if (GetParam().server_ssl_mode == SslMode::kRequired ||
+          ((GetParam().client_ssl_mode == SslMode::kPreferred ||
+            GetParam().client_ssl_mode == SslMode::kRequired ||
+            GetParam().client_ssl_mode == SslMode::kPassthrough) &&
+           GetParam().server_ssl_mode == SslMode::kAsClient && is_encrypted)) {
+        EXPECT_STRNE((*row)[1], "");
+      } else {
+        EXPECT_STREQ((*row)[1], "");
+      }
+    } catch (const mysqlrouter::MySQLSession::Error &e) {
+      FAIL() << e.what();
+    }
+
+    SCOPED_TRACE("// SELECT <- 15Mbyte");
+    try {
+      const auto row =
+          sess.query_one("select repeat('a', 15 * 1024 * 1024) as a");
+      ASSERT_EQ(row->size(), 1);
+
+      EXPECT_EQ((*row)[0], std::string(15L * 1024 * 1024, 'a'));
+    } catch (const mysqlrouter::MySQLSession::Error &e) {
+      FAIL() << e.what();
+    }
+
+    SCOPED_TRACE("// SELECT -> 4k");
+    try {
+      const auto row = sess.query_one("select length(" +
+                                      std::string(4097, 'a') + ") as length");
+      ASSERT_EQ(row->size(), 1);
+
+      EXPECT_STREQ((*row)[0], "4097");
+    } catch (const mysqlrouter::MySQLSession::Error &e) {
+      FAIL() << e.what();
+    }
+
+  } catch (const mysqlrouter::MySQLSession::Error &e) {
+    auto expected_code = GetParam().expected_success;
+
+    // expected_code is in XError coded
+
+    if (expected_code == 5001) {
+      expected_code = 2026;
+    } else if (expected_code == 3159) {
+      expected_code = 2026;
+    }
+
+    EXPECT_EQ(e.code(), expected_code) << e.what();
   }
 }
 
@@ -2062,26 +2666,25 @@ TEST_P(SplicerParamTest, xproto) {
   const auto router_port = port_pool_.get_next_available();
   const auto server_port_x = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-
-  auto mock_server_cmdline_args =
-      mysql_server_mock_cmdline_args(mock_file, server_port, 0,  // http_port
-                                     server_port_x);
+  auto mock_server_cmdline_args = mock_server_cmdline("tls_endpoint.js")
+                                      .port(server_port)
+                                      .x_port(server_port_x)
+                                      .args();
 
   // enable SSL support on the mock-server.
   if (GetParam().mock_ssl_mode != mysql_ssl_mode::SSL_MODE_DISABLED) {
-    std::initializer_list<std::pair<const char *, const char *>> mock_opts = {
-        {"--ssl-cert", SSL_TEST_DATA_DIR "crl-server-cert.pem"},
-        {"--ssl-key", SSL_TEST_DATA_DIR "crl-server-key.pem"},
-        {"--ssl-mode", "PREFERRED"}};
+    std::initializer_list<std::pair<std::string_view, std::string_view>>
+        mock_opts = {{"--ssl-cert", SSL_TEST_DATA_DIR "crl-server-cert.pem"},
+                     {"--ssl-key", SSL_TEST_DATA_DIR "crl-server-key.pem"},
+                     {"--ssl-mode", "PREFERRED"}};
 
-    for (const auto &arg : mock_opts) {
-      mock_server_cmdline_args.emplace_back(arg.first);
-      mock_server_cmdline_args.emplace_back(arg.second);
+    for (const auto &[key, value] : mock_opts) {
+      mock_server_cmdline_args.emplace_back(key);
+      mock_server_cmdline_args.emplace_back(value);
     }
   }
 
-  launch_mysql_server_mock(mock_server_cmdline_args, server_port);
+  mock_server_spawner().spawn(mock_server_cmdline_args);
 
   const std::string destination(mock_server_host_ + ":" +
                                 std::to_string(server_port_x));
@@ -2219,26 +2822,25 @@ TEST_P(SplicerParamTest, xproto_compression) {
   const auto router_port = port_pool_.get_next_available();
   const auto server_port_x = port_pool_.get_next_available();
 
-  const std::string mock_file = get_data_dir().join("tls_endpoint.js").str();
-
-  auto mock_server_cmdline_args =
-      mysql_server_mock_cmdline_args(mock_file, server_port, 0,  // http_port
-                                     server_port_x);
+  auto mock_server_cmdline_args = mock_server_cmdline("tls_endpoint.js")
+                                      .port(server_port)
+                                      .x_port(server_port_x)
+                                      .args();
 
   // enable SSL support on the mock-server.
   if (GetParam().mock_ssl_mode != mysql_ssl_mode::SSL_MODE_DISABLED) {
-    std::initializer_list<std::pair<const char *, const char *>> mock_opts = {
-        {"--ssl-cert", SSL_TEST_DATA_DIR "crl-server-cert.pem"},
-        {"--ssl-key", SSL_TEST_DATA_DIR "crl-server-key.pem"},
-        {"--ssl-mode", "PREFERRED"}};
+    std::initializer_list<std::pair<std::string_view, std::string_view>>
+        mock_opts = {{"--ssl-cert", SSL_TEST_DATA_DIR "crl-server-cert.pem"},
+                     {"--ssl-key", SSL_TEST_DATA_DIR "crl-server-key.pem"},
+                     {"--ssl-mode", "PREFERRED"}};
 
-    for (const auto &arg : mock_opts) {
-      mock_server_cmdline_args.emplace_back(arg.first);
-      mock_server_cmdline_args.emplace_back(arg.second);
+    for (const auto &[key, value] : mock_opts) {
+      mock_server_cmdline_args.emplace_back(key);
+      mock_server_cmdline_args.emplace_back(value);
     }
   }
 
-  launch_mysql_server_mock(mock_server_cmdline_args, server_port);
+  mock_server_spawner().spawn(mock_server_cmdline_args);
 
   const std::string destination(mock_server_host_ + ":" +
                                 std::to_string(server_port_x));

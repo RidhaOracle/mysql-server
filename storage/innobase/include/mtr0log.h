@@ -135,33 +135,10 @@ static inline void mlog_catenate_ull_compressed(mtr_t *mtr, uint64_t val);
 @retval false if not opened. One case is when redo is disabled for mtr. */
 [[nodiscard]] static inline bool mlog_open(mtr_t *mtr, ulint size,
                                            byte *&buffer);
-
-/** Opens a buffer to mlog. It must be closed with mlog_close.
-This is used for writing log for metadata changes
-@param[in,out]  mtr     mtr
-@param[in]      size    buffer size in bytes; MUST be smaller than
-                        DYN_ARRAY_DATA_SIZE!
-@param[out]     buffer  mlog buffer pointer if opened successfully
-@retval true if opened successfully.
-@retval false if not opened. One case is when redo is disabled for mtr. */
-[[nodiscard]] static inline bool mlog_open_metadata(mtr_t *mtr, ulint size,
-                                                    byte *&buffer);
-
 /** Closes a buffer opened to mlog.
 @param[in]      mtr     mtr
 @param[in]      ptr     buffer space from ptr up was not used */
 static inline void mlog_close(mtr_t *mtr, byte *ptr);
-
-/** Writes a log record about a dictionary operation, which would cost
-at most 23 bytes.
-@param[in]      type            Redo log record type
-@param[in]      id              Table id
-@param[in]      version         Table dynamic metadata version
-@param[in,out]  log_ptr         Current end of mini-transaction log
-@param[in,out]  mtr             Mini-transaction
-@return end of mini-transaction log */
-static inline byte *mlog_write_initial_dict_log_record(
-    mlog_id_t type, table_id_t id, uint64_t version, byte *log_ptr, mtr_t *mtr);
 
 /** Writes a log record about an operation.
 @param[in]      type            Redo log record type
@@ -257,17 +234,6 @@ bool mlog_open_and_write_index(mtr_t *mtr, const byte *rec,
 @return parsed record end, NULL if not a complete record */
 const byte *mlog_parse_index(const byte *ptr, const byte *end_ptr,
                              dict_index_t **index);
-
-/** Parses a log record written by mlog_open_and_write_index in version <= 8027.
-This function should never be changed and should be removed once recovery from
-mysql-8.0.27 is not needed anymore.
-@param[in]  ptr      buffer
-@param[in]  end_ptr  buffer end
-@param[in]  comp     true=compact row format
-@param[out] index    own: dummy index
-@return parsed record end, NULL if not a complete record */
-const byte *mlog_parse_index_8027(const byte *ptr, const byte *end_ptr,
-                                  bool comp, dict_index_t **index);
 
 /** Insert, update, and maybe other functions may use this value to define an
 extra mlog buffer size for variable size data */

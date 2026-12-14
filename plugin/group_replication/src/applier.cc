@@ -191,7 +191,7 @@ void Applier_module::set_applier_thread_context() {
   THD *thd = new THD;
   my_thread_init();
   thd->set_new_thread_id();
-  thd->thread_stack = (char *)&thd;
+  thd->capture_stack_base(reinterpret_cast<const void *>(&thd));
   thd->store_globals();
   // Protocol is only initiated because of process list status
   thd->get_protocol_classic()->init_net(nullptr);
@@ -723,7 +723,6 @@ int Applier_module::initialize_applier_thread() {
 
     struct timespec abstime;
     set_timespec(&abstime, 1);
-
     mysql_cond_timedwait(&run_cond, &run_lock, &abstime);
   }
 
@@ -876,7 +875,10 @@ int Applier_module::wait_for_applier_complete_suspension(
   */
   while (!suspended && !(*abort_flag) && !is_applier_thread_aborted() &&
          !applier_error) {
-    mysql_cond_wait(&suspension_waiting_condition, &suspend_lock);
+    struct timespec abstime;
+    set_timespec(&abstime, 1);
+    mysql_cond_timedwait(&suspension_waiting_condition, &suspend_lock,
+                         &abstime);
   }
 
   mysql_mutex_unlock(&suspend_lock);

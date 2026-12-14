@@ -24,9 +24,6 @@
 INCLUDE_DIRECTORIES(SYSTEM ${GMOCK_INCLUDE_DIRS})
 INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/tests/)
 
-# Google-test TYPED_TEST doesn't override the virtual method in derived class.
-STRING(REPLACE "-Wsuggest-override" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-
 SET(TEST_FILES
   server-key.pem
   server-cert.pem
@@ -109,7 +106,7 @@ add_googletest_file(test_auth_method.cc
 ## its symbols are marked a "dllimport" by default.
 ## As we use them directly, mark them as "static" instead.
 SET_TARGET_PROPERTIES(routertest_http_auth_method PROPERTIES
-  COMPILE_DEFINITIONS "http_common_DEFINE_STATIC")
+  COMPILE_DEFINITIONS "HTTP_COMMON_STATIC_DEFINE")
 
 # the unit-test needs the http_common's include-directories.
 #
@@ -125,6 +122,7 @@ TARGET_INCLUDE_DIRECTORIES(routertest_http_auth_method
   PRIVATE
   ${PROJECT_SOURCE_DIR}/src/http/src/
   ${PROJECT_SOURCE_DIR}/src/http/include/
+  ${CMAKE_CURRENT_BINARY_DIR}/../include/
   )
 
 add_googletest_file(test_content_type.cc
@@ -143,6 +141,22 @@ TARGET_INCLUDE_DIRECTORIES(routertest_http_matcher
   PRIVATE
   ${PROJECT_SOURCE_DIR}/src/http/src/
   ${PROJECT_SOURCE_DIR}/src/http/include/
+  )
+
+add_googletest_file(test_http_request_router.cc
+  MODULE http
+  EXTRA_SOURCES
+    ${CMAKE_SOURCE_DIR}/unittest/gunit/benchmark.cc
+  LIB_DEPENDS
+    router_utils        # uri
+    http_server_lib     # request-router
+    test-helpers        # init_test_logger
+    ext::icu
+  )
+
+add_googletest_file(test_client.cc
+  MODULE http
+  LIB_DEPENDS http_client
   )
 
 add_googletest_file(test_server_limits.cc
@@ -168,7 +182,8 @@ IF(LIBFUZZER_COMPILE_FLAGS)
     SKIP_INSTALL
     )
   TARGET_INCLUDE_DIRECTORIES(routertest_fuzz_http_auth_backend
-    PRIVATE $<TARGET_PROPERTY:http_auth_backend,INCLUDE_DIRECTORIES>)
+    PRIVATE
+      $<TARGET_PROPERTY:http_auth_backend_lib_object,INCLUDE_DIRECTORIES>)
 
   LIBFUZZER_ADD_TEST(routertest_fuzz_http_auth_backend
     INITIAL_CORPUS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/corpus_auth_backend)

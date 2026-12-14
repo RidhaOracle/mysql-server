@@ -333,12 +333,12 @@ class Ndbd : public Mgmd {
 
   NdbProcess::Args &args() { return m_args; }
 
-  void set_connect_string(BaseString connect_string) {
+  void set_connect_string(const BaseString &connect_string) {
     m_args.add("-c");
     m_args.add(connect_string.c_str());
   }
 
-  bool start(const char *working_dir, BaseString connect_string) {
+  bool start(const char *working_dir, const BaseString &connect_string) {
     set_connect_string(connect_string);
     return Mgmd::start(working_dir, m_args);
   }
@@ -1687,11 +1687,9 @@ TESTCASE("MyCnf", "Test reading config from my.cnf") {
   INITIALIZER(runTestMyCnf);
 }
 
-#if defined VM_TRACE || defined ERROR_INSERT
 TESTCASE("SkipNodeIdCheck", "Test mgmd with --skip-nodeid-address-check") {
   INITIALIZER(runTestSkipNodeidCheck);
 }
-#endif
 
 TESTCASE("MgmdWithoutCertificate",
          "Test MGM server startup with TLS required but no certificate") {

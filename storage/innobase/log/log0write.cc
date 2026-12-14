@@ -58,7 +58,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 /* log_update_buf_limit, ... */
 #include "log0buf.h"
 
-/* log_request_checkpoint */
+/* pages_persistence */
+#include "fil0pages_persistence_interface.h"
+
+/* log_checkpointing */
 #include "log0chkp.h"
 
 /* Log_files_capacity::soft_logical_capacity, ... */
@@ -73,7 +76,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 /* redo_log_archive_produce */
 #include "log0meb.h"
 
-/* recv_no_ibuf_operations */
+/* recv_recovery_is_on */
 #include "log0recv.h"
 
 /* log_t::X */
@@ -153,13 +156,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
    occupied by the links (in the recent written buffer), the log writer thread
    updates @ref subsect_redo_log_buf_ready_for_write_lsn.
 
-   @diafile storage/innobase/log/recent_written_buffer.dia "Example of links in the recent written buffer"
+   @diafile recent_written_buffer.dia "Example of links in the recent written buffer"
 
-   @note The log buffer has no holes up to the _log.buf_ready_for_write_lsn_
+   @note The log buffer has no holes up to the
+   _log_buffer_ready_for_write_lsn()_
    (all concurrent writes for smaller lsn have been finished).
 
-   If there were no links to traverse, _log.buf_ready_for_write_lsn_ was not
-   advanced and the log writer thread needs to wait. In such case it first
+   If there were no links to traverse, _log_buffer_ready_for_write_lsn()_ was
+   not advanced and the log writer thread needs to wait. In such case it first
    uses spin delay and afterwards switches to wait on the _writer_event_.
 
 
@@ -221,7 +225,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
    for setting the field. User thread which has written exactly up to the end
    of log block, is considered ending at lsn after the header of the next log
    block. That's because after such write, the log writer is allowed to write
-   the next empty log block (_buf_ready_for_write_lsn_ points then to such lsn).
+   the next empty log block (_log_buffer_ready_for_write_lsn()_ points then to
+   such lsn).
    The _first_rec_group_ field is updated before the link is added to the log
    recent written buffer.
 
@@ -235,7 +240,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
      - If we were trying to write more than size of single write-ahead
        region, we limit the write to completed write-ahead sized regions,
        and postpone writing the last fragment for later (retrying with the
-       first step and updating the _buf_ready_for_write_lsn_).
+       first step and updating the _log_buffer_ready_for_write_lsn()_).
 
        @note If we needed to write complete regions of write-ahead bytes,
        they are ready in the log buffer and could be written directly from
@@ -404,18 +409,18 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
  any writes to the log files themselves then. Previously they were writing
  checkpoints when needed, which required synchronization between them.
 
- The log checkpointer thread updates log.available_for_checkpoint_lsn,
- which is calculated as:
+ The log checkpointer thread updates
+ log_checkpointing->m_available_for_checkpoint_lsn, which is calculated as:
 
-         min(log.buf_dirty_pages_added_up_to_lsn, max(0, oldest_lsn - L))
+         min(buf_flush_list_added->smallest_not_added_lsn(), max(0, oldest_lsn - L))
 
  where:
    - oldest_lsn = min(oldest modification of the earliest page from each
                       flush list),
-   - L is a number of slots in the log recent closed buffer.
+   - L is buf_flush_list_added->order_lag().
 
  The special case is when there is no dirty page in flush lists - then it's
- basically set to the _log.buf_dirty_pages_added_up_to_lsn_.
+ basically set to the _Buf_flush_list_added_lsns::order_lag()_.
 
  @note Note that previously, all user threads were trying to calculate this
  lsn concurrently, causing contention on flush_list mutex, which is required
@@ -423,8 +428,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
  is updated in single thread.
 
 
- @section sect_redo_log_waiting_for_writer Waiting until log has been written to
- disk
+ @section sect_redo_log_waiting_for_writer Waiting until log has been written to disk
 
  User has to wait until the [log writer thread](@ref sect_redo_log_writer)
  has written data from the log buffer to disk for lsn >= _end_lsn_ of log range
@@ -454,8 +458,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
  is used.
 
 
- @section sect_redo_log_waiting_for_flusher Waiting until log has been flushed
- to disk
+ @section sect_redo_log_waiting_for_flusher Waiting until log has been flushed to disk
 
  If a user need to assure the log persistence in case of crash (e.g. on COMMIT
  of a transaction), he has to wait until [log flusher](@ref
@@ -776,7 +779,9 @@ static inline size_t log_compute_wait_event_slot(lsn_t lsn, size_t events_n) {
   waking up those in lsn/512. Note that this scenario (lsn % 512 == 0) happens
   often because our strategy is to prefer writes of full log blocks only,
   leaving the incomplete last block for next write (unless there are no full
-  blocks). */
+  blocks).
+  Note: if you ever change the way this is computed, update the logic in
+  notify_about_advanced_write_lsn as it depends on OS_FILE_LOG_BLOCK_SIZE. */
   return ((lsn - 1) / OS_FILE_LOG_BLOCK_SIZE) & (events_n - 1);
 }
 
@@ -865,7 +870,7 @@ static Wait_stats log_wait_for_write(const log_t &log, lsn_t lsn,
       os_event_set(log.writer_event);
     }
 
-    ut_d(log_background_write_threads_active_validate(log));
+    ut_d(log_background_write_threads_active_validate());
     return false;
   };
 
@@ -949,43 +954,10 @@ static Wait_stats log_self_write_up_to(log_t &log, lsn_t end_lsn,
                                        bool flush_to_disk, bool *interrupted) {
   ut_ad(!mutex_own(&(log.writer_mutex)));
 
-  uint32_t waits = 0;
   *interrupted = false;
-
-  lsn_t ready_lsn = log_buffer_ready_for_write_lsn(log);
-  ulong i = 0;
-  /* must wait for (ready_lsn >= end_lsn) at first */
-  while (i < srv_n_spin_wait_rounds && ready_lsn < end_lsn) {
-    if (srv_spin_wait_delay) {
-      ut_delay(ut::random_from_interval_fast(0, srv_spin_wait_delay));
-    }
-    i++;
-    ready_lsn = log_buffer_ready_for_write_lsn(log);
-  }
-  if (ready_lsn < end_lsn) {
-    log.recent_written.advance_tail();
-    ready_lsn = log_buffer_ready_for_write_lsn(log);
-  }
-  if (ready_lsn < end_lsn) {
-    std::this_thread::yield();
-    ready_lsn = log_buffer_ready_for_write_lsn(log);
-  }
-  while (ready_lsn < end_lsn) {
-    /* wait using event */
-    log_closer_mutex_enter(log);
-    if (log.current_ready_waiting_lsn == 0 &&
-        os_event_is_set(log.closer_event)) {
-      log.current_ready_waiting_lsn = end_lsn;
-      log.current_ready_waiting_sig_count = os_event_reset(log.closer_event);
-    }
-    const auto sig_count = log.current_ready_waiting_sig_count;
-    log_closer_mutex_exit(log);
-    ++waits;
-    os_event_wait_time_low(log.closer_event, std::chrono::milliseconds{100},
-                           sig_count);
-    log.recent_written.advance_tail();
-    ready_lsn = log_buffer_ready_for_write_lsn(log);
-  }
+  uint32_t waits;
+  lsn_t ready_lsn =
+      log_buffer_wait_for_ready_for_write_lsn(log, end_lsn, &waits);
 
   /* NOTE: Currently doesn't do dirty read for (flush_to_disk == true) case,
   because the mutex contention also works as the arbitrator for write-IO
@@ -1103,10 +1075,9 @@ Wait_stats log_write_up_to(log_t &log, lsn_t end_lsn, bool flush_to_disk) {
   Note that redo log is actually flushed, because changes to the page
   are caused by applying the redo. */
 
-  if (recv_no_ibuf_operations) {
+  if (recv_recovery_is_on()) {
     /* Recovery is running and no operations on the log files are
-    allowed yet, which is implicitly deduced from the fact, that
-    still ibuf merges are disallowed. */
+    allowed yet. */
     return Wait_stats{0};
   }
 
@@ -1594,13 +1565,36 @@ static inline void notify_about_advanced_write_lsn(log_t &log,
     if (srv_flush_log_at_trx_commit == 1) {
       os_event_set(log.flusher_event);
     }
-
+    /* For performance reasons, we rely on the help from notifier thread only if
+    there is more than one event to set, and set it ourselves otherwise. The
+    notifier thread will eventually set events related to each written lsn
+    anyway, but instead of paying the cost of os_event_set() to hurry it up, we
+    spend it on waking up the actually interested threads, eliminating one hop.
+    If we decide to do it ourselves, and thus set just one event, then it is
+    crucial for correctness that indeed log_compute_write_event_slot(log,x) has
+    same value for all x in the range old_write_lsn < x <= new_write_lsn. For
+    performance, we would like the inverse implication: whenever all x are in
+    the same slot, do it ourselves. To check this condition in constant time, we
+    rely on the following property of log_compute_write_event_slot(..,x):
+    For all a<b<c:
+    log_compute_write_event_slot(..,a) == log_compute_write_event_slot(..,c) &&
+    log_compute_write_event_slot(..,a) != log_compute_write_event_slot(..,b)
+    implies that (c-a) > OS_FILE_LOG_BLOCK_SIZE.
+    This property let us check if all x in a range are mapped to same slot, by
+    checking the end points of the range, and the length of the range only.
+    This property is a consequence of the current implementation assigning same
+    slot it assigned to log_compute_write_event_slot(..,b) to a range of length
+    at least OS_FILE_LOG_BLOCK_SIZE around b. This in turn holds, because we
+    simply use (b-1) div OS_FILE_LOG_BLOCK_SIZE to assign the slot. If the
+    implementation of log_compute_write_event_slot(..) changes in future, we
+    should check which of these assumptions still hold, and adjust the logic */
     const auto first_slot =
         log_compute_write_event_slot(log, old_write_lsn + 1);
 
     const auto last_slot = log_compute_write_event_slot(log, new_write_lsn);
 
-    if (first_slot == last_slot) {
+    if (first_slot == last_slot &&
+        (new_write_lsn - old_write_lsn) <= OS_FILE_LOG_BLOCK_SIZE) {
       log_sync_point("log_write_before_users_notify");
       os_event_set(log.write_events[first_slot]);
     } else {
@@ -1821,7 +1815,7 @@ static dberr_t log_write_buffer(log_t &log, byte *buffer, size_t buffer_size,
   /* The free space may be negative (up to -extra_margin),
   in which case we are in the emergency mode, eating the
   extra margin and asking to pause next user threads. */
-  free_space -= new_write_lsn - log.last_checkpoint_lsn.load();
+  free_space -= new_write_lsn - pages_persistence->get_checkpoint_lsn();
 
   MONITOR_SET(MONITOR_LOG_FREE_SPACE, free_space);
 
@@ -1834,21 +1828,23 @@ static dberr_t log_write_buffer(log_t &log, byte *buffer, size_t buffer_size,
 
 static void log_writer_enter_extra_margin(log_t &log) {
   ut_ad(log_writer_mutex_own(log));
+  ut_a(log_checkpointing != nullptr);
   ut_ad(!log.m_writer_inside_extra_margin);
-  log_limits_mutex_enter(log);
+  log_limits_mutex_enter();
   log.m_writer_inside_extra_margin = true;
   ib::warn(ER_IB_MSG_LOG_WRITER_ENTERED_EXTRA_MARGIN);
-  log_limits_mutex_exit(log);
+  log_limits_mutex_exit();
   log_sync_point("log_writer_entered_extra_margin");
 }
 
 static void log_writer_exit_extra_margin(log_t &log) {
   ut_ad(log_writer_mutex_own(log));
+  ut_a(log_checkpointing != nullptr);
   ut_ad(log.m_writer_inside_extra_margin);
-  log_limits_mutex_enter(log);
+  log_limits_mutex_enter();
   log.m_writer_inside_extra_margin = false;
   ib::info(ER_IB_MSG_LOG_WRITER_EXITED_EXTRA_MARGIN);
-  log_limits_mutex_exit(log);
+  log_limits_mutex_exit();
   log_sync_point("log_writer_exited_extra_margin");
 }
 
@@ -1856,6 +1852,7 @@ static inline bool log_writer_extra_margin_check(log_t &log,
                                                  lsn_t checkpoint_lsn,
                                                  lsn_t next_write_lsn) {
   ut_ad(log_writer_mutex_own(log));
+  ut_a(log_checkpointing != nullptr);
 
   const lsn_t soft_limited_lsn =
       ut_uint64_align_down(checkpoint_lsn, OS_FILE_LOG_BLOCK_SIZE) +
@@ -1876,9 +1873,10 @@ static inline bool log_writer_extra_margin_check(log_t &log,
 
 void log_writer_check_if_exited_extra_margin(log_t &log) {
   ut_ad(log_writer_mutex_own(log));
+  ut_a(log_checkpointing != nullptr);
   ut_ad(log.m_writer_inside_extra_margin);
 
-  const lsn_t checkpoint_lsn = log_get_checkpoint_lsn(log);
+  const lsn_t checkpoint_lsn = log_checkpointing->get_checkpoint();
 
   /* Choose an option which minimizes the possibility that the current
   value of log.m_writer_inside_extra_margin changes. That's to avoid
@@ -1897,7 +1895,7 @@ static inline std::pair<lsn_t, bool> log_writer_wait_on_checkpoint_optimistic(
     log_t &log, lsn_t last_write_lsn, lsn_t next_write_lsn) {
   ut_ad(log_writer_mutex_own(log));
 
-  const lsn_t checkpoint_lsn = log.last_checkpoint_lsn.load();
+  const lsn_t checkpoint_lsn = pages_persistence->get_checkpoint_lsn();
 
   const lsn_t hard_limited_lsn =
       ut_uint64_align_down(checkpoint_lsn, OS_FILE_LOG_BLOCK_SIZE) +
@@ -1914,14 +1912,15 @@ static lsn_t log_writer_wait_on_checkpoint_pessimistic(log_t &log,
                                                        lsn_t last_write_lsn,
                                                        lsn_t next_write_lsn) {
   ut_ad(log_writer_mutex_own(log));
+  ut_a(log_checkpointing != nullptr);
 
   auto missing_space_started = Log_clock::now();
 
   while (true) {
     const int64_t next_checkpoint_sig_count =
-        os_event_reset(log.next_checkpoint_event);
+        os_event_reset(log_checkpointing->m_next_checkpoint_event);
 
-    const lsn_t checkpoint_lsn = log.last_checkpoint_lsn.load();
+    const lsn_t checkpoint_lsn = log_checkpointing->get_checkpoint();
 
     auto [hard_limited_lsn, write_allowed] =
         log_writer_wait_on_checkpoint_optimistic(log, last_write_lsn,
@@ -1931,7 +1930,7 @@ static lsn_t log_writer_wait_on_checkpoint_pessimistic(log_t &log,
       return hard_limited_lsn;
     }
 
-    os_event_set(log.checkpointer_event);
+    os_event_set(log_checkpointing->m_event);
 
     if (last_write_lsn + OS_FILE_LOG_BLOCK_SIZE <= hard_limited_lsn) {
       /* Write what we have - adjust the speed to speed of checkpoints
@@ -1952,7 +1951,7 @@ static lsn_t log_writer_wait_on_checkpoint_pessimistic(log_t &log,
 
     log_writer_mutex_exit(log);
 
-    if (!log.m_allow_checkpoints.load()) {
+    if (!log_checkpointer_is_active()) {
       if (srv_force_recovery < 4) {
         ib::fatal(UT_LOCATION_HERE,
                   ER_IB_MSG_RECOVERY_NO_SPACE_IN_REDO_LOG__SKIP_IBUF_MERGES);
@@ -1961,7 +1960,6 @@ static lsn_t log_writer_wait_on_checkpoint_pessimistic(log_t &log,
                   ER_IB_MSG_RECOVERY_NO_SPACE_IN_REDO_LOG__UNEXPECTED);
       }
     }
-
     /* We don't want to ask for sync checkpoint, because it
     is possible, that the oldest dirty page is latched and
     user thread, which keeps the latch, is waiting for space
@@ -1969,9 +1967,9 @@ static lsn_t log_writer_wait_on_checkpoint_pessimistic(log_t &log,
     case it would be deadlock (we can't flush the latched
     page and advance the checkpoint). We only ask for the
     checkpoint, and wait for some time. */
-    log_request_checkpoint(log, false);
+    log_checkpointing->request_fuzzy_checkpoint(false);
 
-    os_event_wait_time_low(log.next_checkpoint_event,
+    os_event_wait_time_low(log_checkpointing->m_next_checkpoint_event,
                            std::chrono::microseconds(100),
                            next_checkpoint_sig_count);
 
@@ -2076,18 +2074,18 @@ static void log_writer_wait_on_consumers(log_t &log, lsn_t next_write_lsn) {
   while (log.m_oldest_need_lsn_lowerbound +
              log.m_capacity.hard_logical_capacity() <
          next_write_lsn) {
-    log_files_mutex_enter(*log_sys);
+    log_limits_mutex_enter();
     lsn_t oldest_needed_lsn;
     const auto consumer = log_consumer_get_oldest(log, oldest_needed_lsn);
     ut_ad(log.m_oldest_need_lsn_lowerbound <= oldest_needed_lsn);
     log.m_oldest_need_lsn_lowerbound = oldest_needed_lsn;
     if (next_write_lsn <=
         oldest_needed_lsn + log.m_capacity.hard_logical_capacity()) {
-      log_files_mutex_exit(*log_sys);
+      log_limits_mutex_exit();
       break;
     }
     const std::string name = consumer->get_name();
-    log_files_mutex_exit(*log_sys);
+    log_limits_mutex_exit();
     /* This should not be a checkpointer nor archiver, as we've used dedicated
     log_writer_wait_on_checkpoint() and log_writer_wait_on_archiver() to wait
     for them already */

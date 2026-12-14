@@ -134,9 +134,7 @@ if (!$mts_spco_skip_init_statement)
   CALL mtr.add_suppression("You need to use --log-bin to make --binlog-format work");
 
   SET @save_replica_parallel_workers= @@global.replica_parallel_workers;
-  SET @save_replica_parallel_type= @@global.replica_parallel_type;
   SET @save_replica_preserve_commit_order= @@global.replica_preserve_commit_order;
-  SET GLOBAL replica_parallel_type = 'LOGICAL_CLOCK';
   --eval SET GLOBAL replica_parallel_workers= $mts_replica_parallel_workers
   SET GLOBAL replica_preserve_commit_order= ON;
   --source include/rpl/start_replica.inc
@@ -172,13 +170,6 @@ if ($mts_spco_start_statement)
   }
 
   --source include/rpl/sync_to_replica.inc
-
-  if ($gtid_mode_on)
-  {
-   --let $use_gtids=
-   --let $ignore_gtids_on_sync= 1
-   --let $wait_for_executed_gtid_set=
-  }
 }
 
 if ($mts_spco_block_statement)
@@ -268,7 +259,7 @@ if ($mts_spco_assert_text1)
   # one will wait with the commit until the first
   # insert is unblocked
   #
-  --let $wait_condition= SELECT count(*) = $mts_num_preceding_trans FROM performance_schema.threads WHERE PROCESSLIST_STATE="Waiting for preceding transaction to commit"
+  --let $wait_condition= SELECT count(*) >= $mts_num_preceding_trans FROM information_schema.processlist WHERE state="Waiting for preceding transaction to commit"
   --source include/wait_condition_or_abort.inc
 
 
@@ -384,7 +375,6 @@ if ($mts_spco_cleanup_statement)
 
   --source include/rpl/stop_replica.inc
 
-  SET GLOBAL replica_parallel_type=@save_replica_parallel_type;
   --disable_warnings
   SET GLOBAL replica_parallel_workers=@save_replica_parallel_workers;
   --enable_warnings

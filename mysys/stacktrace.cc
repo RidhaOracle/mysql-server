@@ -32,14 +32,13 @@
 
 #include "my_config.h"
 
-#include <errno.h>
 #include <fcntl.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/types.h>
-#include <cstdint>
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string_view>
 #if defined(__linux__) || defined(__sun) || defined(__FreeBSD__)
 #include <sys/syscall.h>
@@ -47,18 +46,18 @@
 #include <backtrace/stacktrace.hpp>
 #endif
 #endif
-#include <time.h>
+#include <ctime>
 
 #include <algorithm>
 #include <cinttypes>
+#include <iterator>
 
 #include "my_inttypes.h"
-#include "my_macros.h"
 #include "my_stacktrace.h"
-#include "template_utils.h"
+#include "template_utils.h"  // IWYU pragma: keep
 
 #ifndef _WIN32
-#include <signal.h>
+#include <csignal>
 
 #include "my_thread.h"
 #ifdef HAVE_UNISTD_H
@@ -67,11 +66,11 @@
 #ifdef HAVE_STACKTRACE
 
 #ifdef __linux__
-#include <ctype.h> /* isprint */
+#include <cctype> /* isprint */
 #endif
 
 #ifdef HAVE_EXECINFO_H
-#include <execinfo.h>
+#include <execinfo.h>  // IWYU pragma: keep
 #endif
 
 #ifdef __FreeBSD__
@@ -146,10 +145,8 @@ static int safe_print_str(const char *addr, int max_len) {
 
     if ((nbytes = pread(fd, buf, count, offset)) < 0) {
       /* Just in case... */
-      if (errno == EINTR)
-        continue;
-      else
-        break;
+      if (errno == EINTR) continue;
+      break;
     }
 
     /* Advance offset into memory. */
@@ -285,7 +282,7 @@ static bool my_demangle_symbol(char *line) {
   if (demangled) my_safe_printf_stderr("%s(%s+%s\n", line, demangled, end);
 #endif
   bool ret = (demangled == nullptr);
-  free(demangled);
+  std::free(demangled);
   return (ret);
 }
 
@@ -317,7 +314,7 @@ void my_print_stacktrace(const uchar *stack_bottom, ulong thread_stack) {
     char *demangled = my_demangle(procname_buffer, &status);
     my_safe_printf_stderr("[0x%lx] %s+0x%lx\n", ip,
                           demangled ? demangled : procname_buffer, offp);
-    if (demangled) free(demangled);
+    if (demangled) std::free(demangled);
   }
 #endif
   void *addrs[128];
@@ -328,7 +325,7 @@ void my_print_stacktrace(const uchar *stack_bottom, ulong thread_stack) {
 #ifdef HAVE_ABI_CXA_DEMANGLE
   if ((strings = backtrace_symbols(addrs, n))) {
     my_demangle_symbols(strings, n);
-    free(strings);
+    std::free(strings);
   }
 #endif
   if (!strings) {

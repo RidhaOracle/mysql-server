@@ -27,6 +27,7 @@
 #define ROUTER_SRC_OPENSSL_INCLUDE_TLS_TLS_KEYLOG_DUMPER_H_
 
 #include <openssl/ssl.h>
+#include <cstdlib>
 #include <fstream>
 
 namespace tls {

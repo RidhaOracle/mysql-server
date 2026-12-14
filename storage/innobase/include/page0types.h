@@ -202,12 +202,8 @@ struct page_zip_des_t {
   /** Compressed page data */
   page_zip_t *data;
 
-#ifdef UNIV_DEBUG
   /** Start offset of modification log */
   uint16_t m_start;
-  /** Allocated externally, not from the buffer pool */
-  bool m_external;
-#endif /* UNIV_DEBUG */
 
   /** End offset of modification log */
   uint16_t m_end;
@@ -216,12 +212,12 @@ struct page_zip_des_t {
   on a 16 KiB page */
   uint16_t n_blobs;
 
-  /** true if the modification log is not empty.  */
-  bool m_nonempty;
-
   /** 0 or compressed page shift size; the size in bytes is:
   (UNIV_ZIP_SIZE_MIN * >> 1) << ssize. */
   uint8_t ssize;
+
+  /** true if the modification log is not empty.  */
+  [[nodiscard]] bool has_modifications() const { return m_start < m_end; }
 };
 
 /** Compression statistics for a given page size */
@@ -236,6 +232,14 @@ struct page_zip_stat_t {
   std::chrono::microseconds compress_time;
   /** Duration of page decompressions */
   std::chrono::microseconds decompress_time;
+  /** The pages can linger in BP for a while after the index was already
+  dropped. Compression and decompression are done at very low level. We have no
+  access to a dict_index_t object there. Such objects might be evicted by
+  LRU anyway. We use this flag here to indicate that the stats for this index
+  are no longer of interest. This way this information is easily accessible to
+  the low-level logic, and can outlive eviction or drop of dict_index_t. */
+  bool dropped{false};
+
   page_zip_stat_t()
       : /* Initialize members to 0 so that when we do
         stlmap[key].compressed++ and element with "key" does not

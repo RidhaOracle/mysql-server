@@ -39,8 +39,9 @@
 
 # Output from mysqlbinlog is replayed on the slave server.
 --source include/not_have_privilege_checks_user.inc
---source include/rpl/init_source_replica.inc
 --source include/have_binlog_format_row.inc
+--source include/not_rpl_gtid_only.inc
+--source include/rpl/init_source_replica.inc
 
 --connection slave
 --source include/rpl/stop_replica.inc
@@ -244,4 +245,5 @@ DROP TABLE t1;
 --let $binlog_file= query_get_value(SHOW BINARY LOG STATUS, File, 1)
 --exec $MYSQL_BINLOG $datadir/$binlog_file | $MYSQL --user=root --host=127.0.0.1 --port=$SLAVE_MYPORT
 connection slave;
-CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION=0;
+--let $rpl_reset_slave_all= 1
+--source include/rpl/reset_replica.inc

@@ -199,7 +199,6 @@ static bool row_purge_reposition_pcur(
         const char act[] =
             "now SIGNAL pessimistic_row_purge_clust_pause WAIT_FOR "
             "pessimistic_row_purge_clust_continue";
-        assert(opt_debug_sync_timeout > 0);
         assert(!debug_sync_set_action(current_thd, STRING_WITH_LEN(act)));
       }
     });
@@ -279,6 +278,8 @@ bool row_purge_poss_sec(purge_node_t *node,    /*!< in/out: row purge node */
 {
   bool can_delete;
   mtr_t mtr;
+
+  ut_a(purge_sys->is_this_a_purge_thread);
 
   ut_ad(!index->is_clustered());
   mtr_start(&mtr);
@@ -448,7 +449,7 @@ if possible.
       goto func_exit_no_pcur;
     }
 
-    /* The index->online_status may change if the the
+    /* The index->online_status may change if the
     index is or was being created online, but not
     committed yet. It is protected by index->lock. */
     mtr_s_lock(dict_index_get_lock(index), &mtr, UT_LOCATION_HERE);
@@ -755,7 +756,7 @@ skip_secondaries:
       byte *data_field;
       dict_index_t *index;
       bool is_insert;
-      ulint rseg_id;
+      ulint undo_num;
       page_no_t page_no;
       space_id_t undo_space_id;
       ulint offset;
@@ -772,14 +773,14 @@ skip_secondaries:
 
       ut_a(internal_offset < UNIV_PAGE_SIZE);
 
-      trx_undo_decode_roll_ptr(node->roll_ptr, &is_insert, &rseg_id, &page_no,
+      trx_undo_decode_roll_ptr(node->roll_ptr, &is_insert, &undo_num, &page_no,
                                &offset);
 
       /* If table is temp then it can't have its undo log
       residing in rollback segment with REDO log enabled. */
       bool is_temp = node->table->is_temporary();
 
-      undo_space_id = trx_rseg_id_to_space_id(rseg_id, is_temp);
+      undo_space_id = trx_undo_num_to_space_id(undo_num, is_temp);
 
       mtr_start(&mtr);
 
@@ -877,22 +878,19 @@ try_again:
 #endif /* INNODB_DD_VC_SUPPORT */
 
   /* Cannot call dd_table_open_on_id() before server is fully up */
-  if (!srv_upgrade_old_undo_found && !dict_table_is_system(table_id)) {
-    while (!mysqld_server_started) {
-      if (srv_shutdown_state.load() >= SRV_SHUTDOWN_PURGE) {
-        return (false);
-      }
-      std::this_thread::sleep_for(std::chrono::seconds(1));
+  while (!mysqld_server_started) {
+    if (srv_shutdown_state.load() >= SRV_SHUTDOWN_PURGE) {
+      return (false);
     }
+    std::this_thread::sleep_for(std::chrono::seconds(1));
   }
 
   /* SDI tables are hidden tables and are not registered with global
   dictionary. Open the table internally. Also acquire shared MDL
   of SDI tables. Concurrent DROP TABLE/TABLESPACE would acquire
   exclusive MDL on SDI tables */
-  ut_ad(!dict_table_is_system(table_id));
 
-  if (dict_table_is_sdi(table_id) || srv_upgrade_old_undo_found) {
+  if (dict_table_is_sdi(table_id)) {
     if (dict_table_is_sdi(table_id)) {
       space_id_t space_id = dict_sdi_get_space_id(table_id);
 
@@ -1027,7 +1025,7 @@ try_again:
     we do not have an index to call it with. */
   close_exit:
     /* Purge requires no changes to indexes: we may return */
-    if (dict_table_is_sdi(node->table->id) || srv_upgrade_old_undo_found) {
+    if (dict_table_is_sdi(node->table->id)) {
       if (dict_table_is_sdi(node->table->id)) {
         dd_table_close(node->table, thd, &node->mdl, false);
       } else {
@@ -1297,23 +1295,7 @@ bool purge_node_t::validate_pcur() {
 
   return (true);
 }
-#endif /* UNIV_DEBUG */
 
-bool purge_node_t::is_table_id_exists(table_id_t table_id) const {
-  if (recs == nullptr) {
-    return (false);
-  }
-
-  for (auto iter = recs->begin(); iter != recs->end(); ++iter) {
-    table_id_t table_id2 = trx_undo_rec_get_table_id(iter->undo_rec);
-    if (table_id == table_id2) {
-      return (true);
-    }
-  }
-  return (false);
-}
-
-#ifdef UNIV_DEBUG
 /** Check if there are more than one undo record with same (trx_id, undo_no)
 combination.
 @return true when no duplicates are found, false otherwise. */

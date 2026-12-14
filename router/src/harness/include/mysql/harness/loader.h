@@ -620,6 +620,7 @@ end). Actions taken for each plugin function are as follows:
 #include "mysql/harness/dynamic_loader.h"
 #include "mysql/harness/loader_config.h"
 #include "mysql/harness/plugin.h"
+#include "mysql/harness/plugin_state_observer.h"
 
 #include "harness_export.h"
 
@@ -633,6 +634,7 @@ end). Actions taken for each plugin function are as follows:
 #include <istream>
 #include <list>
 #include <map>
+#include <memory>
 #include <queue>
 #include <set>
 #include <stdexcept>
@@ -752,21 +754,14 @@ class HARNESS_EXPORT Loader {
    *
    * @param program Name of our program
    * @param config Router configuration
+   * @param can_run_only_on_builtins Allow to run only with internals
    */
-  Loader(std::string program, LoaderConfig &config)
-      : config_(config), program_(std::move(program)) {}
-
+  Loader(const std::string &program, LoaderConfig &config,
+         bool can_run_only_on_builtins = false);
   Loader(const Loader &) = delete;
-  Loader &operator=(const Loader &) = delete;
-
-  /**
-   * Destructor.
-   *
-   * The destructor will call dlclose() on all unclosed shared
-   * libraries.
-   */
-
   ~Loader();
+
+  Loader &operator=(const Loader &) = delete;
 
   /**
    * Fetch available plugins.
@@ -876,6 +871,13 @@ class HARNESS_EXPORT Loader {
    */
   void expose_config_all(const bool initial);
 
+  // IMPORTANT design note: start_all() will block until PluginFuncEnv objects
+  // have been created for all plugins. This guarantees that the required
+  // PluginFuncEnv will always exist when plugin stop() function is called.
+
+  // start() calls these, indents reflect call hierarchy
+  void setup_info();
+
  private:
   enum class Status { UNVISITED, ONGOING, VISITED };
 
@@ -926,12 +928,6 @@ class HARNESS_EXPORT Loader {
   /** @overload */
   const Plugin *load(const std::string &plugin_name, const std::string &key);
 
-  // IMPORTANT design note: start_all() will block until PluginFuncEnv objects
-  // have been created for all plugins. This guarantees that the required
-  // PluginFuncEnv will always exist when plugin stop() function is called.
-
-  // start() calls these, indents reflect call hierarchy
-  void setup_info();
   std::exception_ptr
   run();  // returns first exception returned from below harness functions
   std::exception_ptr init_all();  // returns first exception triggered by init()
@@ -978,6 +974,9 @@ class HARNESS_EXPORT Loader {
     const Plugin *plugin() const { return plugin_; }
 
     const DynamicLibrary &library() const { return module_; }
+
+    void unload_library() { /*module_.unload();*/
+    }
 
    private:
     DynamicLibrary module_;
@@ -1054,6 +1053,8 @@ class HARNESS_EXPORT Loader {
    */
   void check_default_config_options_supported();
 
+  std::vector<std::shared_ptr<PluginStateObserver>> default_observers_;
+
   // service names that need to be waited on.
   //
   // @see on_service_ready()
@@ -1071,6 +1072,8 @@ class HARNESS_EXPORT Loader {
 #ifdef FRIEND_TEST
   friend class ::TestLoader;
 #endif
+
+  bool can_run_only_on_builtins_{false};
 };  // class Loader
 
 }  // namespace mysql_harness

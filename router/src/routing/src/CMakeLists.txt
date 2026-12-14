@@ -23,12 +23,9 @@
 
 INCLUDE(GenerateExportHeader)
 
-IF (NOT TARGET ext::libprotobuf-lite)
-  MESSAGE(FATAL_ERROR "Routing plugin requires protobuf-lite library")
-ENDIF()
-
 ADD_LIBRARY(sql_lexer STATIC
   sql_lexer.cc
+  sql_lexer_thd.cc
   ${CMAKE_SOURCE_DIR}/sql/sql_lex_hash.cc
   )
 TARGET_INCLUDE_DIRECTORIES(sql_lexer
@@ -42,7 +39,7 @@ ADD_LIBRARY(routing_frontend_lib STATIC
 
 TARGET_LINK_LIBRARIES(routing_frontend_lib
   PUBLIC
-  harness_stdx)
+  harness_stdx_interface)
 
 TARGET_INCLUDE_DIRECTORIES(
   routing_frontend_lib
@@ -57,25 +54,65 @@ PUBLIC
 
 ## routing_connections is used by "routing" and "connection_pool"
 ROUTER_ADD_SHARED_LIBRARY(routing_connections
+  SOURCES
   channel.cc
 
   OUTPUT_NAME "mysqlrouter_routing_connections"
+
+  LINK_LIBRARIES_IF
+  harness_stdx_interface
+  harness_tls_interface
+  mysql_protocol
 
   LINK_LIBRARIES
   PUBLIC
   harness_stdx
   harness_tls
   mysql_protocol
+
+  INCLUDE_DIRECTORIES_IF
+  ${CMAKE_CURRENT_SOURCE_DIR}/../include/
+  ${CMAKE_CURRENT_BINARY_DIR}/../include/
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../router/include/
+  ${CMAKE_CURRENT_BINARY_DIR}/../../router/include/
   )
 
+ADD_LIBRARY(routing_x_full STATIC x_connection.cc)
+
+TARGET_LINK_LIBRARIES(routing_x_full
+  PUBLIC
+  router_mysqlxclient
+  router_mysqlxmessages
+  harness_net_ts
+  harness-library_interface
+  routing_interface
+)
+
+TARGET_COMPILE_DEFINITIONS(routing_x_full
+  PRIVATE ROUTING_STATIC_DEFINE=1)
+
+ADD_LIBRARY(routing_x_lite STATIC x_connection.cc)
+
+TARGET_LINK_LIBRARIES(routing_x_lite
+  PUBLIC
+  mysqlxclient_lite
+  mysqlxmessages_lite
+  harness_net_ts
+  harness-library_interface
+  routing_interface
+)
+
+TARGET_COMPILE_DEFINITIONS(routing_x_lite
+  PRIVATE ROUTING_STATIC_DEFINE=1)
+
 ROUTER_ADD_SHARED_LIBRARY(routing
+  SOURCES
   mysql_routing.cc
   destination.cc
   destination_error.cc
+  destinations_option_parser.cc
   dest_metadata_cache.cc
-  dest_first_available.cc
-  dest_next_available.cc
-  dest_round_robin.cc
+  dest_static.cc
   context.cc
   mysql_routing_common.cc
   connection_container.cc
@@ -83,11 +120,11 @@ ROUTER_ADD_SHARED_LIBRARY(routing
   destination_ssl_context.cc
   classic_connection_base.cc
   classic_connection.cc
-  x_connection.cc
   connection.cc
   blocked_endpoints.cc
+  routing_guidelines_adapter.cc
 
-  await_client_or_server.cc
+  processors/base/await_client_or_server.cc
   processors/base/forwarding_processor.cc
   processors/base/processor.cc
   processors/base/processor_diagnostics.cc
@@ -97,7 +134,7 @@ ROUTER_ADD_SHARED_LIBRARY(routing
   classic_auth_caching_sha2.cc
   classic_auth_native.cc
   classic_auth_sha256_password.cc
-  classic_command.cc
+  processors/session/classic_command.cc
   processors/session/classic_connect.cc
   processors/session/classic_flow.cc
   processors/base/classic_forwarder.cc
@@ -137,6 +174,8 @@ ROUTER_ADD_SHARED_LIBRARY(routing
   processors/senders/classic_auth_native_sender.cc
   processors/senders/classic_auth_sha256_password_sender.cc
   processors/senders/classic_change_user_sender.cc
+  processors/forwarders/classic_auth_openid_connect_forwarder.cc
+  processors/senders/classic_auth_openid_connect_sender.cc
   # classic_greeting_sender.cc
   processors/senders/classic_init_schema_sender.cc
   processors/senders/classic_query_sender.cc
@@ -160,10 +199,22 @@ ROUTER_ADD_SHARED_LIBRARY(routing
 
   OUTPUT_NAME "mysqlrouter_routing"
 
-  DEPENDENCIES GenLiteProtos
+
+  DEPENDENCIES GenLiteProtos GenServerSource
+
+  INCLUDE_DIRECTORIES_IF
+  ${CMAKE_CURRENT_SOURCE_DIR}/
+
+  LINK_LIBRARIES_IF
+  routing_connections_interface
+  routing_guidelines_interface
+  destination_status_interface
+  metadata_cache_interface
+  connection_pool_interface
 
   LINK_LIBRARIES
   PUBLIC
+  routing_x_full
   harness_stdx
   harness_tls
   mysql_protocol
@@ -171,11 +222,12 @@ ROUTER_ADD_SHARED_LIBRARY(routing
   routing_connections
   router_mysqlxmessages
   routing_frontend_lib
-  ext::libprotobuf-lite
+  ext::libprotobuf
   metadata_cache
   connection_pool
   destination_status
   sql_lexer
+  routing_guidelines
   )
 
 IF(SOLARIS)
@@ -186,7 +238,7 @@ ENDIF()
 
 DOWNGRADE_STRINGOP_WARNINGS(routing)
 
-TARGET_COMPILE_DEFINITIONS(routing PRIVATE
+TARGET_COMPILE_DEFINITIONS(routing_object PRIVATE
   MYSQL_ROUTER_LOG_DOMAIN="routing")
 
 # The Plugin
@@ -195,10 +247,17 @@ add_harness_plugin(routing_plugin
  SOURCES
  routing_plugin.cc
  plugin_config.cc
- REQUIRES routing
- DESTINATION "${ROUTER_INSTALL_PLUGINDIR}"
+
+ INCLUDE_DIRECTORIES_IF
+ ${CMAKE_CURRENT_SOURCE_DIR}/
+
+ REQUIRES_IF
+ routing_interface
+
+ REQUIRES
+ routing
+
+ DESTINATION
+ "${ROUTER_INSTALL_PLUGINDIR}"
  )
 TARGET_LINK_LIBRARIES(routing_plugin PRIVATE extra::rapidjson)
-
-GENERATE_EXPORT_HEADER(routing_plugin
-  EXPORT_FILE_NAME ${CMAKE_CURRENT_BINARY_DIR}/../include/mysqlrouter/routing_plugin_export.h)

@@ -72,7 +72,6 @@
 #include "my_sqlcommand.h"
 #include "my_stacktrace.h"  // my_safe_print_system_time
 #include "my_thread_local.h"
-#include "mysql/binlog/event/compression/buffer/grow_calculator.h"
 #include "mysql/binlog/event/compression/compressor.h"
 #include "mysql/binlog/event/compression/payload_event_buffer_istream.h"
 #include "mysql/binlog/event/compression/zstd_comp.h"
@@ -82,6 +81,7 @@
 #include "mysql/binlog/event/statement_events.h"
 #include "mysql/binlog/event/table_id.h"
 #include "mysql/components/services/log_builtins.h"
+#include "mysql/containers/buffers/grow_calculator.h"
 #include "mysql/plugin.h"
 #include "mysql/psi/mysql_file.h"
 #include "mysql/service_mysql_alloc.h"
@@ -91,11 +91,14 @@
 #include "partition_info.h"
 #include "prealloced_array.h"
 #include "scope_guard.h"
+#include "sql/binlog/binlog_ofile.h"  // Binlog_ofile
+#include "sql/binlog/binlog_tc_log.h"
 #include "sql/binlog/decompressing_event_object_istream.h"
 #include "sql/binlog/global.h"
 #include "sql/binlog/group_commit/bgc_ticket_manager.h"  // Bgc_ticket_manager
 #include "sql/binlog/recovery.h"  // binlog::Binlog_recovery
 #include "sql/binlog/services/iterator/file_storage.h"
+#include "sql/binlog/thd_backup_and_restore.h"
 #include "sql/binlog_ostream.h"
 #include "sql/binlog_reader.h"
 #include "sql/create_field.h"
@@ -138,7 +141,7 @@
 #include "sql/sql_lex.h"
 #include "sql/sql_list.h"
 #include "sql/sql_parse.h"  // sqlcom_can_generate_row_events
-#include "sql/sql_show.h"   // append_identifier
+#include "sql/sql_show.h"   // append_identifier_*
 #include "sql/system_variables.h"
 #include "sql/table.h"
 #include "sql/transaction_info.h"
@@ -223,79 +226,8 @@ static int binlog_prepare(handlerton *hton, THD *thd, bool all);
   @return 0 if the function is successfully executed, non-zero otherwise
 */
 static int binlog_set_prepared_in_tc(handlerton *hton, THD *thd);
-static void exec_binlog_error_action_abort(const char *err_string);
 static void binlog_prepare_row_images(const THD *thd, TABLE *table);
 static bool is_loggable_xa_prepare(THD *thd);
-
-namespace {
-/**
-  Finishes the transaction in the engines. If the `commit_low` flag is set,
-  will commit in the engines, otherwise, if the underlying statement is an
-  `XA ROLLBACK`, it will rollback in the engines.
-
-  @param thd The THD session object holding the transaction to finalize.
-  @param all Finalizing a transaction (i.e. true) or a statement
-             (i.e. false).
-  @param run_after_commit In the case of a commit being issued, whether or
-                          not to run the `after_commit` hook.
- */
-void finish_transaction_in_engines(THD *thd, bool all, bool run_after_commit);
-}  // namespace
-
-bool normalize_binlog_name(char *to, const char *from, bool is_relay_log) {
-  DBUG_TRACE;
-  bool error = false;
-  char buff[FN_REFLEN];
-  char *ptr = const_cast<char *>(from);
-  char *opt_name = is_relay_log ? opt_relay_logname : opt_bin_logname;
-
-  assert(from);
-
-  /* opt_name is not null and not empty and from is a relative path */
-  if (opt_name && opt_name[0] && from && !test_if_hard_path(from)) {
-    // take the path from opt_name
-    // take the filename from from
-    char log_dirpart[FN_REFLEN], log_dirname[FN_REFLEN];
-    size_t log_dirpart_len, log_dirname_len;
-    dirname_part(log_dirpart, opt_name, &log_dirpart_len);
-    dirname_part(log_dirname, from, &log_dirname_len);
-
-    /* log may be empty => relay-log or log-bin did not
-        hold paths, just filename pattern */
-    if (log_dirpart_len > 0) {
-      /* create the new path name */
-      if (fn_format(buff, from + log_dirname_len, log_dirpart, "",
-                    MYF(MY_UNPACK_FILENAME | MY_SAFE_PATH)) == nullptr) {
-        error = true;
-        goto end;
-      }
-
-      ptr = buff;
-    }
-  }
-
-  assert(ptr);
-  if (ptr) {
-    size_t length = strlen(ptr);
-
-    // Strips the CR+LF at the end of log name and \0-terminates it.
-    if (length && ptr[length - 1] == '\n') {
-      ptr[length - 1] = 0;
-      length--;
-      if (length && ptr[length - 1] == '\r') {
-        ptr[length - 1] = 0;
-        length--;
-      }
-    }
-    if (!length) {
-      error = true;
-      goto end;
-    }
-    strmake(to, ptr, length);
-  }
-end:
-  return error;
-}
 
 /**
   @brief Checks whether purge conditions are met to be able to run purge
@@ -374,235 +306,6 @@ static bool check_auto_purge_conditions() {
 }
 
 /**
-   Logical binlog file which wraps and hides the detail of lower layer storage
-   implementation. Binlog code just use this class to control real storage
- */
-class MYSQL_BIN_LOG::Binlog_ofile : public Basic_ostream {
- public:
-  ~Binlog_ofile() override {
-    DBUG_TRACE;
-    close();
-    return;
-  }
-
-  /**
-     Opens the binlog file. It opens the lower layer storage.
-
-     @param[in] log_file_key  The PSI_file_key for this stream
-     @param[in] binlog_name  The file to be opened
-     @param[in] flags  The flags used by IO_CACHE.
-     @param[in] existing True if opening the file, false if creating a new one.
-
-     @retval false  Success
-     @retval true  Error
-  */
-  bool open(
-#ifdef HAVE_PSI_INTERFACE
-      PSI_file_key log_file_key,
-#endif
-      const char *binlog_name, myf flags, bool existing = false) {
-    DBUG_TRACE;
-    assert(m_pipeline_head == nullptr);
-
-#ifndef NDEBUG
-    {
-#ifndef HAVE_PSI_INTERFACE
-      PSI_file_key log_file_key = PSI_NOT_INSTRUMENTED;
-#endif
-      MY_STAT info;
-      if (!mysql_file_stat(log_file_key, binlog_name, &info, MYF(0))) {
-        assert(existing == !(my_errno() == ENOENT));
-        set_my_errno(0);
-      }
-    }
-#endif
-
-    std::unique_ptr<IO_CACHE_ostream> file_ostream(new IO_CACHE_ostream);
-    if (file_ostream->open(log_file_key, binlog_name, flags)) return true;
-
-    m_pipeline_head = std::move(file_ostream);
-
-    /* Setup encryption for new files if needed */
-    if (!existing && rpl_encryption.is_enabled()) {
-      std::unique_ptr<Binlog_encryption_ostream> encrypted_ostream(
-          new Binlog_encryption_ostream());
-      if (encrypted_ostream->open(std::move(m_pipeline_head))) return true;
-      m_encrypted_header_size = encrypted_ostream->get_header_size();
-      m_pipeline_head = std::move(encrypted_ostream);
-    }
-
-    return false;
-  }
-
-  /**
-    Opens an existing binlog file. It opens the lower layer storage reusing the
-    existing file password if needed.
-
-    @param[in] log_file_key The PSI_file_key for this stream
-    @param[in] binlog_name The file to be opened
-    @param[in] flags The flags used by IO_CACHE.
-
-    @retval std::unique_ptr A Binlog_ofile object pointer.
-    @retval nullptr Error.
-  */
-  static std::unique_ptr<Binlog_ofile> open_existing(
-#ifdef HAVE_PSI_INTERFACE
-      PSI_file_key log_file_key,
-#endif
-      const char *binlog_name, myf flags) {
-    DBUG_TRACE;
-    std::unique_ptr<Rpl_encryption_header> header;
-    unsigned char magic[BINLOG_MAGIC_SIZE];
-
-    /* Open a simple istream to read the magic from the file */
-    IO_CACHE_istream istream;
-    if (istream.open(key_file_binlog, key_file_binlog_cache, binlog_name,
-                     MYF(MY_WME | MY_DONT_CHECK_FILESIZE), rpl_read_size))
-      return nullptr;
-    if (istream.read(magic, BINLOG_MAGIC_SIZE) != BINLOG_MAGIC_SIZE)
-      return nullptr;
-
-    assert(Rpl_encryption_header::ENCRYPTION_MAGIC_SIZE == BINLOG_MAGIC_SIZE);
-    /* Identify the file type by the magic to get the encryption header */
-    if (memcmp(magic, Rpl_encryption_header::ENCRYPTION_MAGIC,
-               BINLOG_MAGIC_SIZE) == 0) {
-      header = Rpl_encryption_header::get_header(&istream);
-      if (header == nullptr) return nullptr;
-    } else if (memcmp(magic, BINLOG_MAGIC, BINLOG_MAGIC_SIZE) != 0) {
-      return nullptr;
-    }
-
-    /* Open the binlog_ofile */
-    std::unique_ptr<Binlog_ofile> ret_ofile(new Binlog_ofile);
-    if (ret_ofile->open(
-#ifdef HAVE_PSI_INTERFACE
-            log_file_key,
-#endif
-            binlog_name, flags, true)) {
-      return nullptr;
-    }
-
-    if (header != nullptr) {
-      /* Add the encryption stream on top of IO_CACHE */
-      std::unique_ptr<Binlog_encryption_ostream> encrypted_ostream(
-          new Binlog_encryption_ostream);
-      ret_ofile->m_encrypted_header_size = header->get_header_size();
-      encrypted_ostream->open(std::move(ret_ofile->m_pipeline_head),
-                              std::move(header));
-      ret_ofile->m_pipeline_head = std::move(encrypted_ostream);
-      ret_ofile->set_encrypted();
-    }
-    return ret_ofile;
-  }
-
-  void close() {
-    m_pipeline_head.reset(nullptr);
-    m_position = 0;
-    m_encrypted_header_size = 0;
-  }
-
-  /**
-     Writes data into storage and maintains binlog position.
-
-     @param[in] buffer  the data will be written
-     @param[in] length  the length of the data
-
-     @retval false  Success
-     @retval true  Error
-  */
-  bool write(const unsigned char *buffer, my_off_t length) override {
-    assert(m_pipeline_head != nullptr);
-
-    if (m_pipeline_head->write(buffer, length)) return true;
-
-    m_position += length;
-    return false;
-  }
-
-  /**
-     Updates some bytes in the binlog file. If is only used for clearing
-     LOG_EVENT_BINLOG_IN_USE_F.
-
-     @param[in] buffer  the data will be written
-     @param[in] length  the length of the data
-     @param[in] offset  the offset of the bytes will be updated
-
-     @retval false  Success
-     @retval true  Error
-  */
-  bool update(const unsigned char *buffer, my_off_t length, my_off_t offset) {
-    assert(m_pipeline_head != nullptr);
-    return m_pipeline_head->seek(offset) ||
-           m_pipeline_head->write(buffer, length);
-  }
-
-  /**
-     Truncates some data at the end of the binlog file.
-
-     @param[in] offset  where the binlog file will be truncated to.
-
-     @retval false  Success
-     @retval true  Error
-  */
-  bool truncate(my_off_t offset) {
-    assert(m_pipeline_head != nullptr);
-
-    if (m_pipeline_head->truncate(offset)) return true;
-    m_position = offset;
-    return false;
-  }
-
-  bool flush() { return m_pipeline_head->flush(); }
-  bool sync() { return m_pipeline_head->sync(); }
-  bool flush_and_sync() { return flush() || sync(); }
-  my_off_t position() { return m_position; }
-  bool is_empty() { return position() == 0; }
-  bool is_open() { return m_pipeline_head != nullptr; }
-  /**
-    Returns the encrypted header size of the binary log file.
-
-    @retval 0 The file is not encrypted.
-    @retval >0 The encryption header size.
-  */
-  int get_encrypted_header_size() { return m_encrypted_header_size; }
-  /**
-    Returns the real file size.
-
-    While position() returns the "file size" from the plain binary log events
-    stream point of view, this function considers the encryption header when it
-    exists.
-
-    @return The real file size considering the encryption header.
-  */
-  my_off_t get_real_file_size() { return m_position + m_encrypted_header_size; }
-  /**
-    Get the pipeline head.
-
-    @retval  Returns the pipeline head or nullptr.
-  */
-  std::unique_ptr<Truncatable_ostream> get_pipeline_head() {
-    return std::move(m_pipeline_head);
-  }
-  /**
-    Check if the log file is encrypted.
-
-    @retval  True if the log file is encrypted.
-    @retval  False if the log file is not encrypted.
-  */
-  bool is_encrypted() { return m_encrypted; }
-  /**
-    Set that the log file is encrypted.
-  */
-  void set_encrypted() { m_encrypted = true; }
-
- private:
-  my_off_t m_position = 0;
-  int m_encrypted_header_size = 0;
-  std::unique_ptr<Truncatable_ostream> m_pipeline_head;
-  bool m_encrypted = false;
-};
-
-/**
   Helper class to switch to a new thread and then go back to the previous one,
   when the object is destroyed using RAII.
 
@@ -636,59 +339,6 @@ class MYSQL_BIN_LOG::Binlog_ofile : public Basic_ostream {
 
   @warning The class is not designed to be inherited from.
  */
-
-class Thd_backup_and_restore {
- public:
-  /**
-    Try to attach the POSIX thread to a session.
-
-    @param[in] backup_thd    The thd to restore to when object is destructed.
-    @param[in] new_thd       The thd to attach to.
-   */
-
-  Thd_backup_and_restore(THD *backup_thd, THD *new_thd)
-      : m_backup_thd(backup_thd),
-        m_new_thd(new_thd),
-        m_new_thd_old_real_id(new_thd->real_id),
-        m_new_thd_old_thread_stack(new_thd->thread_stack) {
-    assert(m_backup_thd != nullptr && m_new_thd != nullptr);
-    // Reset the state of the current thd.
-    m_backup_thd->restore_globals();
-
-    m_new_thd->thread_stack = m_backup_thd->thread_stack;
-    m_new_thd->store_globals();
-#ifdef HAVE_PSI_THREAD_INTERFACE
-    PSI_THREAD_CALL(set_mem_cnt_THD)(m_new_thd, &m_backup_cnt_thd);
-#endif
-  }
-
-  /**
-      Restores to previous thd.
-   */
-  ~Thd_backup_and_restore() {
-    /*
-      Restore the global variables of the thd we previously attached to,
-      to its original state. In other words, detach the m_new_thd.
-    */
-    m_new_thd->restore_globals();
-    m_new_thd->real_id = m_new_thd_old_real_id;
-    m_new_thd->thread_stack = m_new_thd_old_thread_stack;
-
-    // Reset the global variables to the original state.
-    m_backup_thd->store_globals();
-#ifdef HAVE_PSI_THREAD_INTERFACE
-    PSI_THREAD_CALL(set_mem_cnt_THD)(m_backup_cnt_thd, &m_dummy_cnt_thd);
-#endif
-  }
-
- private:
-  THD *m_backup_thd;
-  THD *m_new_thd;
-  THD *m_backup_cnt_thd;
-  THD *m_dummy_cnt_thd;
-  my_thread_t m_new_thd_old_real_id;
-  const char *m_new_thd_old_thread_stack;
-};
 
 /**
   Caches for non-transactional and transactional data before writing
@@ -1037,7 +687,7 @@ class binlog_cache_data {
   /// @retval false Success: the transaction was either compressed
   /// successfully, or compression was not attempted, or compression
   /// failed and left the uncompressed transaction intact.
-  [[NODISCARD]] bool compress(THD *thd);
+  [[nodiscard]] bool compress(THD *thd);
 
  private:
   /*
@@ -1862,14 +1512,15 @@ int MYSQL_BIN_LOG::gtid_end_transaction(THD *thd) {
             const char wait_for_test[] = "now WAIT_FOR gtid_flush_arm";
             const char wait_to_continue[] =
                 "now SIGNAL gtid_flush_hit WAIT_FOR gtid_flush_go";
-            assert(opt_debug_sync_timeout > 0);
             assert(!debug_sync_set_action(thd, STRING_WITH_LEN(wait_for_test)));
             assert(
                 !debug_sync_set_action(thd, STRING_WITH_LEN(wait_to_continue)));
           }
         });
 
-    if (!opt_bin_log || (thd->slave_thread && !opt_log_replica_updates)) {
+    Transaction_ctx *trn_ctx = thd->get_transaction();
+    if (!opt_bin_log || (thd->slave_thread && !opt_log_replica_updates) ||
+        trn_ctx->m_transaction_flushed == Transaction_flushed::NO) {
       /*
         If the binary log is disabled for this thread (either by
         log_bin=0 or sql_log_bin=0 or by log_replica_updates=0 for a
@@ -1965,7 +1616,7 @@ int MYSQL_BIN_LOG::gtid_end_transaction(THD *thd) {
              /*
                A transaction with an empty owned gtid should call
                end_gtid_violating_transaction(...) to clear the
-               flag thd->has_gtid_consistency_violatoin in case
+               flag thd->has_gtid_consistency_violation in case
                it is set. It missed the clear in ordered_commit,
                because its binlog transaction cache is empty.
              */
@@ -1984,26 +1635,7 @@ int MYSQL_BIN_LOG::gtid_end_transaction(THD *thd) {
 
 std::pair<std::list<std::string>, mysql::utils::Error>
 MYSQL_BIN_LOG::get_filename_list() {
-  std::pair<std::list<std::string>, mysql::utils::Error> result;
-  auto &[filename_list, internal_error] = result;
-  LOG_INFO linfo;
-  int error = 0;
-  std::string error_message;
-  MUTEX_LOCK(g, &LOCK_index);
-  try {
-    for (error = find_log_pos(&linfo, nullptr, false); !error;
-         error = find_next_log(&linfo, false)) {
-      filename_list.push_back(string(linfo.log_file_name));
-    }
-  } catch (std::bad_alloc &) {
-    internal_error = mysql::utils::Error("MYSQL_BIN_LOG", __FILE__, __LINE__,
-                                         "Out of memory");
-  }
-  if (error != LOG_INFO_EOF) {
-    internal_error = mysql::utils::Error("MYSQL_BIN_LOG", __FILE__, __LINE__,
-                                         "Error while reading index file");
-  }
-  return result;
+  return m_binlog_index_monitor.get_filename_list();
 }
 
 bool MYSQL_BIN_LOG::reencrypt_logs() {
@@ -2012,7 +1644,7 @@ bool MYSQL_BIN_LOG::reencrypt_logs() {
   if (!is_open()) return false;
 
   std::string error_message;
-  LOG_INFO linfo;
+  Log_info linfo;
   int error = 0;
   list<string>::reverse_iterator rit;
 
@@ -2021,7 +1653,7 @@ bool MYSQL_BIN_LOG::reencrypt_logs() {
   if (internal_error.is_error() ||
       DBUG_EVALUATE_IF("fail_to_open_index_file", true, false)) {
     error_message.assign("I/O error reading index file '");
-    error_message.append(index_file_name);
+    error_message.append(m_binlog_index_monitor.get_index_fname());
     error_message.append("'");
     goto err;
   }
@@ -2036,7 +1668,7 @@ bool MYSQL_BIN_LOG::reencrypt_logs() {
       purge_logs(filename, true, true /*need_lock_index=true*/,
                  true /*need_update_threads=true*/, nullptr, false);
     });
-    MUTEX_LOCK(lock, &LOCK_index);
+    MUTEX_LOCK(lock, m_binlog_index_monitor.get_index_lock());
     std::unique_ptr<Binlog_ofile> ofile(
         Binlog_ofile::open_existing(key_file_binlog, filename, MYF(MY_WME)));
 
@@ -2059,7 +1691,7 @@ bool MYSQL_BIN_LOG::reencrypt_logs() {
       } else if (error == LOG_INFO_IO) {
         /* Failed to read index file. */
         error_message.assign("I/O error reading index file '");
-        error_message.append(index_file_name);
+        error_message.append(m_binlog_index_monitor.get_index_fname());
         error_message.append("'");
         goto err;
       }
@@ -2143,7 +1775,7 @@ class Binlog_cache_compressor {
   /// @retval true The transaction cache has been corrupted,
   /// e.g. because an IO error occurred while replacing it, so the
   /// transaction has to abort.
-  [[NODISCARD]] bool compress() {
+  [[nodiscard]] bool compress() {
     if (!shall_compress()) return false;
     if (setup_compressor()) return false;
     if (setup_buffer_sequence()) return false;
@@ -2166,7 +1798,7 @@ class Binlog_cache_compressor {
   ///
   /// @retval true compression should be attempted
   /// @retval false compression should not be attempted
-  [[NODISCARD]] bool shall_compress() {
+  [[nodiscard]] bool shall_compress() {
     DBUG_TRACE;
     // no compression enabled (ctype == NONE at this point)
     if (!m_thd.variables.binlog_trx_compression) {
@@ -2206,7 +1838,7 @@ class Binlog_cache_compressor {
   /// Get and configure the compressor; update m_compressor.
   /// Set the compression_level for m_compressor
   /// @return true on error, false on success.
-  [[NODISCARD]] bool setup_compressor() {
+  [[nodiscard]] bool setup_compressor() {
     m_compressor = m_context.get_compressor(&m_thd);
     if (m_compressor == nullptr) {
       DBUG_PRINT("info", ("fallback to uncompressed: compressor==nullptr"));
@@ -2229,8 +1861,8 @@ class Binlog_cache_compressor {
   /// m_managed_buffer_sequence.
   ///
   /// @return true on error, false on success.
-  [[NODISCARD]] bool setup_buffer_sequence() {
-    mysql::binlog::event::compression::buffer::Grow_calculator grow_calculator;
+  [[nodiscard]] bool setup_buffer_sequence() {
+    mysql::containers::buffers::Grow_calculator grow_calculator;
     grow_calculator.set_max_size(
         mysql::binlog::event::Transaction_payload_event::max_payload_length);
     DBUG_EXECUTE_IF("binlog_transaction_compression_max_size_800",
@@ -2247,7 +1879,7 @@ class Binlog_cache_compressor {
   /// store the output in the Managed_buffer_sequence.
   ///
   /// @return true on error, false on success.
-  [[NODISCARD]] bool compress_to_buffer_sequence() {
+  [[nodiscard]] bool compress_to_buffer_sequence() {
     Compressed_ostream stream{m_compressor, m_managed_buffer_sequence};
 
     THD_STAGE_GUARD(&m_thd, stage_binlog_transaction_compress);
@@ -2276,7 +1908,7 @@ class Binlog_cache_compressor {
   /// data.
   ///
   /// @return true on error, false on success.
-  [[NODISCARD]] bool get_payload_event_from_buffer_sequence(
+  [[nodiscard]] bool get_payload_event_from_buffer_sequence(
       Transaction_payload_log_event &tple) {
     tple.set_payload(&m_managed_buffer_sequence.read_part());
     tple.set_compression_type(m_compression_type);
@@ -2293,7 +1925,7 @@ class Binlog_cache_compressor {
   /// Log_event::write)
   ///
   /// @return true on error, false on success.
-  [[NODISCARD]] bool overwrite_cache_with_payload_event(
+  [[nodiscard]] bool overwrite_cache_with_payload_event(
       Transaction_payload_log_event &tple) {
     // Truncate cache file
     if (m_cache_storage.truncate(0)) {
@@ -2331,7 +1963,7 @@ class Binlog_cache_compressor {
   /// Size after compression, if compression succeeded. Otherwise,
   /// size before compression.
   size_t m_compressed_size;
-  /// Compression algorithm, if compression succeded; otherwise NONE.
+  /// Compression algorithm, if compression succeeded; otherwise NONE.
   mysql::binlog::event::compression::type m_compression_type;
 };
 
@@ -2682,50 +2314,6 @@ bool MYSQL_BIN_LOG::write_incident_commit(THD *thd,
 }
 
 /**
-  When a fatal error occurs due to which binary logging becomes impossible and
-  the user specified binlog_error_action= ABORT_SERVER the following function is
-  invoked. This function pushes the appropriate error message to client and logs
-  the same to server error log and then aborts the server.
-
-  @param err_string          Error string which specifies the exact error
-                             message from the caller.
-*/
-static void exec_binlog_error_action_abort(const char *err_string) {
-  THD *thd = current_thd;
-  /*
-    When the code enters here it means that there was an error at higher layer
-    and my_error function could have been invoked to let the client know what
-    went wrong during the execution.
-
-    But these errors will not let the client know that the server is going to
-    abort. Even if we add an additional my_error function call at this point
-    client will be able to see only the first error message that was set
-    during the very first invocation of my_error function call.
-
-    The advantage of having multiple my_error function calls are visible when
-    the server is up and running and user issues SHOW WARNINGS or SHOW ERROR
-    calls. In this special scenario server will be immediately aborted and
-    user will not be able execute the above SHOW commands.
-
-    Hence we clear the previous errors and push one critical error message to
-    clients.
-   */
-  if (thd) {
-    if (thd->is_error()) thd->clear_error();
-    /*
-      Send error to both client and to the server error log.
-    */
-    my_error(ER_BINLOG_LOGGING_IMPOSSIBLE, MYF(ME_FATALERROR), err_string);
-  }
-
-  LogErr(ERROR_LEVEL, ER_BINLOG_LOGGING_NOT_POSSIBLE, err_string);
-  flush_error_log_messages();
-
-  if (thd) thd->send_statement_status();
-  my_abort();
-}
-
-/**
   This function is called once after each statement.
 
   @todo This function is currently not used any more and will
@@ -3008,7 +2596,7 @@ end:
     error = trx_coordinator::rollback_in_engines(thd, all);
     if (!error && !thd->is_error()) {
       /*
-        XA-rollback ignores the gtid_state, if the transaciton
+        XA-rollback ignores the gtid_state, if the transaction
         is empty.
       */
       if (is_empty && !thd->slave_thread) gtid_state->update_on_rollback(thd);
@@ -3449,50 +3037,6 @@ int query_error_code(const THD *thd, bool not_killed) {
 }
 
 /**
-  Copy content of 'from' file from offset to 'to' file.
-
-  - We do the copy outside of the IO_CACHE as the cache
-  buffers would just make things slower and more complicated.
-  In most cases the copy loop should only do one read.
-
-  @param from        File to copy.
-  @param to          File to copy to.
-  @param offset      Offset in 'from' file.
-  @param end_pos     End position in 'from' file up to which content should be
-                     copied; 0 means copying till the end of file
-
-
-  @retval
-    0    ok
-  @retval
-    -1    error
-*/
-static bool copy_file(IO_CACHE *from, IO_CACHE *to, my_off_t offset,
-                      my_off_t end_pos = 0) {
-  int bytes_read;
-  uchar io_buf[IO_SIZE * 2];
-  DBUG_TRACE;
-  unsigned int bytes_written = 0;
-
-  mysql_file_seek(from->file, offset, MY_SEEK_SET, MYF(0));
-  while (true) {
-    if ((bytes_read = (int)mysql_file_read(from->file, io_buf, sizeof(io_buf),
-                                           MYF(MY_WME))) < 0)
-      return true;
-    if (DBUG_EVALUATE_IF("fault_injection_copy_part_file", 1, 0))
-      bytes_read = bytes_read / 2;
-    if (!bytes_read) break;  // end of file
-    if (end_pos != 0 && (bytes_written + bytes_read > end_pos - offset)) {
-      bytes_read = end_pos - offset - bytes_written;
-    }
-    bytes_written += bytes_read;
-    if (mysql_file_write(to->file, io_buf, bytes_read, MYF(MY_WME | MY_NABP)))
-      return true;
-  }
-  return false;
-}
-
-/**
    Load data's io cache specific hook to be executed
    before a chunk of data is being read into the cache's buffer
    The function instantiates and writes into the binlog
@@ -3541,7 +3085,7 @@ bool show_binlog_events(THD *thd, MYSQL_BIN_LOG *binary_log) {
   Protocol *protocol = thd->get_protocol();
   List<Item> field_list;
   std::string errmsg;
-  LOG_INFO linfo;
+  Log_info linfo;
 
   DBUG_TRACE;
 
@@ -3693,20 +3237,21 @@ MYSQL_BIN_LOG::MYSQL_BIN_LOG(uint *sync_period, bool relay_log)
       m_binlog_file(new Binlog_ofile()),
       m_key_LOCK_log(key_LOG_LOCK_log),
       bytes_written(0),
+      m_binlog_index_monitor(relay_log),
       file_id(1),
       sync_period_ptr(sync_period),
       sync_counter(0),
       is_relay_log(relay_log),
       checksum_alg_reset(mysql::binlog::event::BINLOG_CHECKSUM_ALG_UNDEF),
       relay_log_checksum_alg(mysql::binlog::event::BINLOG_CHECKSUM_ALG_UNDEF),
-      previous_gtid_set_relaylog(nullptr) {
+      previous_gtid_set_relaylog(nullptr),
+      m_tc_log_processing(std::make_unique<Binlog_tc_log>()) {
   /*
     We don't want to initialize locks here as such initialization depends on
     safe_mutex (when using safe_mutex) which depends on MY_INIT(), which is
     called only in main(). Doing initialization here would make it happen
     before main().
   */
-  index_file_name[0] = 0;
 }
 
 MYSQL_BIN_LOG::~MYSQL_BIN_LOG() { delete m_binlog_file; }
@@ -3720,7 +3265,7 @@ void MYSQL_BIN_LOG::cleanup() {
     close(LOG_CLOSE_INDEX | LOG_CLOSE_STOP_EVENT, true /*need_lock_log=true*/,
           true /*need_lock_index=true*/);
     mysql_mutex_destroy(&LOCK_log);
-    mysql_mutex_destroy(&LOCK_index);
+    m_binlog_index_monitor.cleanup();
     mysql_mutex_destroy(&LOCK_commit);
     mysql_mutex_destroy(&LOCK_after_commit);
     mysql_mutex_destroy(&LOCK_sync);
@@ -3743,7 +3288,7 @@ void MYSQL_BIN_LOG::init_pthread_objects() {
   inited = true;
 
   mysql_mutex_init(m_key_LOCK_log, &LOCK_log, MY_MUTEX_INIT_SLOW);
-  mysql_mutex_init(m_key_LOCK_index, &LOCK_index, MY_MUTEX_INIT_SLOW);
+  m_binlog_index_monitor.init_pthread_objects();
   mysql_mutex_init(m_key_LOCK_commit, &LOCK_commit, MY_MUTEX_INIT_FAST);
   mysql_mutex_init(m_key_LOCK_after_commit, &LOCK_after_commit,
                    MY_MUTEX_INIT_FAST);
@@ -4024,87 +3569,8 @@ err:
 bool MYSQL_BIN_LOG::open_index_file(const char *index_file_name_arg,
                                     const char *log_name,
                                     bool need_lock_index) {
-  bool error = false;
-  File index_file_nr = -1;
-  if (need_lock_index)
-    mysql_mutex_lock(&LOCK_index);
-  else
-    mysql_mutex_assert_owner(&LOCK_index);
-
-  /*
-    First open of this class instance
-    Create an index file that will hold all file names uses for logging.
-    Add new entries to the end of it.
-  */
-  myf opt = MY_UNPACK_FILENAME;
-
-  if (my_b_inited(&index_file)) goto end;
-
-  if (!index_file_name_arg) {
-    index_file_name_arg = log_name;  // Use same basename for index file
-    opt = MY_UNPACK_FILENAME | MY_REPLACE_EXT;
-  }
-  fn_format(index_file_name, index_file_name_arg, mysql_data_home, ".index",
-            opt);
-
-  if (set_crash_safe_index_file_name(index_file_name_arg)) {
-    error = true;
-    goto end;
-  }
-
-  /*
-    We need move crash_safe_index_file to index_file if the index_file
-    does not exist and crash_safe_index_file exists when mysqld server
-    restarts.
-  */
-  if (my_access(index_file_name, F_OK) &&
-      !my_access(crash_safe_index_file_name, F_OK) &&
-      my_rename(crash_safe_index_file_name, index_file_name, MYF(MY_WME))) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_MOVE_TMP_TO_INDEX,
-           "MYSQL_BIN_LOG::open_index_file");
-    error = true;
-    goto end;
-  }
-
-  if ((index_file_nr = mysql_file_open(m_key_file_log_index, index_file_name,
-                                       O_RDWR | O_CREAT, MYF(MY_WME))) < 0 ||
-      mysql_file_sync(index_file_nr, MYF(MY_WME)) ||
-      init_io_cache_ext(&index_file, index_file_nr, IO_SIZE, READ_CACHE,
-                        mysql_file_seek(index_file_nr, 0L, MY_SEEK_END, MYF(0)),
-                        false, MYF(MY_WME | MY_WAIT_IF_FULL),
-                        m_key_file_log_index_cache) ||
-      DBUG_EVALUATE_IF("fault_injection_openning_index", 1, 0)) {
-    /*
-      TODO: all operations creating/deleting the index file or a log, should
-      call my_sync_dir() or my_sync_dir_by_file() to be durable.
-      TODO: file creation should be done with mysql_file_create()
-      not mysql_file_open().
-    */
-    if (index_file_nr >= 0) mysql_file_close(index_file_nr, MYF(0));
-    error = true;
-    goto end;
-  }
-
-  /*
-    Sync the index by purging any binary log file that is not registered.
-    In other words, either purge binary log files that were removed from
-    the index but not purged from the file system due to a crash or purge
-    any binary log file that was created but not register in the index
-    due to a crash.
-  */
-
-  if (set_purge_index_file_name(index_file_name_arg) ||
-      open_purge_index_file(false) ||
-      purge_index_entry(nullptr, nullptr, false) || close_purge_index_file() ||
-      DBUG_EVALUATE_IF("fault_injection_recovering_index", 1, 0)) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_SYNC_INDEX_FILE);
-    error = true;
-    goto end;
-  }
-
-end:
-  if (need_lock_index) mysql_mutex_unlock(&LOCK_index);
-  return error;
+  return m_binlog_index_monitor.open_index_file(
+      index_file_name_arg, log_name, m_key_file_log, need_lock_index);
 }
 
 /**
@@ -4633,7 +4099,7 @@ bool MYSQL_BIN_LOG::find_first_log_not_in_gtid_set(char *binlog_file_name,
                                                    Gtid *first_gtid,
                                                    std::string &errmsg) {
   DBUG_TRACE;
-  LOG_INFO linfo;
+  Log_info linfo;
   auto log_index = this->get_log_index();
   std::list<std::string> filename_list = log_index.second;
   int error = log_index.first;
@@ -4759,11 +4225,11 @@ bool MYSQL_BIN_LOG::init_gtid_sets(
     // We don't need LOCK_log if we are only going to read the initial
     // Prevoius_gtids_log_event and ignore the Gtid_log_events.
     if (all_gtids != nullptr) mysql_mutex_lock(&LOCK_log);
-    mysql_mutex_lock(&LOCK_index);
+    m_binlog_index_monitor.lock();
     tsid_lock->wrlock();
   } else {
     if (all_gtids != nullptr) mysql_mutex_assert_owner(&LOCK_log);
-    mysql_mutex_assert_owner(&LOCK_index);
+    m_binlog_index_monitor.assert_owner();
     tsid_lock->assert_some_wrlock();
   }
 
@@ -5013,7 +4479,7 @@ end:
   if (lost_gtids) lost_gtids->dbug_print("lost_gtids");
   if (need_lock) {
     tsid_lock->unlock();
-    mysql_mutex_unlock(&LOCK_index);
+    m_binlog_index_monitor.unlock();
     if (all_gtids != nullptr) mysql_mutex_unlock(&LOCK_log);
   }
   filename_list.clear();
@@ -5056,8 +4522,9 @@ bool MYSQL_BIN_LOG::open_binlog(
 
   DEBUG_SYNC(current_thd, "after_log_file_name_initialized");
 
-  if (open_purge_index_file(true) ||
-      register_create_index_entry(log_file_name) || sync_purge_index_file() ||
+  if (m_binlog_index_monitor.open_purge_index_file(true) ||
+      m_binlog_index_monitor.register_create_index_entry(log_file_name) ||
+      m_binlog_index_monitor.sync_purge_index_file() ||
       DBUG_EVALUATE_IF("fault_injection_registering_index", 1, 0)) {
     /**
       @todo: although this was introduced to appease valgrind
@@ -5068,12 +4535,8 @@ bool MYSQL_BIN_LOG::open_binlog(
       Perhaps we might need the code below in MYSQL_BIN_LOG::cleanup
       for "real life" purposes as well?
     */
-    DBUG_EXECUTE_IF("fault_injection_registering_index", {
-      if (my_b_inited(&purge_index_file)) {
-        end_io_cache(&purge_index_file);
-        my_close(purge_index_file.file, MYF(0));
-      }
-    });
+    DBUG_EXECUTE_IF("fault_injection_registering_index",
+                    { m_binlog_index_monitor.end_close_purge_index_file(); });
 
     LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_SYNC_INDEX_FILE_IN_OPEN);
     return true;
@@ -5085,7 +4548,7 @@ bool MYSQL_BIN_LOG::open_binlog(
 
   /* open the main log file */
   if (open(m_key_file_log, log_name, new_name, new_index_number)) {
-    close_purge_index_file();
+    m_binlog_index_monitor.close_purge_index_file();
     return true; /* all warnings issued */
   }
 
@@ -5250,7 +4713,7 @@ bool MYSQL_BIN_LOG::open_binlog(
   if (write_file_name_to_index_file) {
     DBUG_EXECUTE_IF("crash_create_critical_before_update_index",
                     DBUG_SUICIDE(););
-    assert(my_b_inited(&index_file) != 0);
+    assert(m_binlog_index_monitor.is_inited_index_file() != 0);
 
     /*
       The new log file name is appended into crash safe index file after
@@ -5260,8 +4723,8 @@ bool MYSQL_BIN_LOG::open_binlog(
     DBUG_EXECUTE_IF("simulate_disk_full_on_open_binlog",
                     { DBUG_SET("+d,simulate_no_free_space_error"); });
     if (DBUG_EVALUATE_IF("fault_injection_updating_index", 1, 0) ||
-        add_log_to_index((uchar *)log_file_name, strlen(log_file_name),
-                         need_lock_index)) {
+        m_binlog_index_monitor.add_log_to_index(
+            (uchar *)log_file_name, strlen(log_file_name), need_lock_index)) {
       DBUG_EXECUTE_IF("simulate_disk_full_on_open_binlog", {
         DBUG_SET("-d,simulate_file_write_error");
         DBUG_SET("-d,simulate_no_free_space_error");
@@ -5280,15 +4743,15 @@ bool MYSQL_BIN_LOG::open_binlog(
   */
   m_dependency_tracker.rotate();
 
-  close_purge_index_file();
+  m_binlog_index_monitor.close_purge_index_file();
 
   update_binlog_end_pos();
   return false;
 
 err:
-  if (is_inited_purge_index_file())
+  if (m_binlog_index_monitor.is_inited_purge_index_file())
     purge_index_entry(nullptr, nullptr, need_lock_index);
-  close_purge_index_file();
+  m_binlog_index_monitor.close_purge_index_file();
   if (binlog_error_action == ABORT_SERVER) {
     exec_binlog_error_action_abort(
         "Either disk is full, file system is read only or "
@@ -5302,217 +4765,7 @@ err:
   return true;
 }
 
-/**
-  Move crash safe index file to index file.
-
-  @param need_lock_index If true, LOCK_index will be acquired;
-  otherwise it should already be held.
-
-  @retval 0 ok
-  @retval -1 error
-*/
-int MYSQL_BIN_LOG::move_crash_safe_index_file_to_index_file(
-    bool need_lock_index) {
-  int error = 0;
-  File fd = -1;
-  DBUG_TRACE;
-  int failure_trials = MYSQL_BIN_LOG::MAX_RETRIES_FOR_DELETE_RENAME_FAILURE;
-  bool file_rename_status = false, file_delete_status = false;
-  THD *thd = current_thd;
-
-  if (need_lock_index)
-    mysql_mutex_lock(&LOCK_index);
-  else
-    mysql_mutex_assert_owner(&LOCK_index);
-
-  if (my_b_inited(&index_file)) {
-    end_io_cache(&index_file);
-    if (mysql_file_close(index_file.file, MYF(0)) < 0) {
-      error = -1;
-      LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_CLOSE_INDEX_FILE_WHILE_REBUILDING,
-             index_file_name);
-      /*
-        Delete Crash safe index file here and recover the binlog.index
-        state(index_file io_cache) from old binlog.index content.
-       */
-      mysql_file_delete(key_file_binlog_index, crash_safe_index_file_name,
-                        MYF(0));
-
-      goto recoverable_err;
-    }
-
-    /*
-      Sometimes an outsider can lock index files for temporary viewing
-      purpose. For eg: MEB locks binlog.index/relaylog.index to view
-      the content of the file. During that small period of time, deletion
-      of the file is not possible on some platforms(Eg: Windows)
-      Server should retry the delete operation for few times instead of
-      panicking immediately.
-    */
-    while ((file_delete_status == false) && (failure_trials > 0)) {
-      if (DBUG_EVALUATE_IF("force_index_file_delete_failure", 1, 0)) break;
-
-      DBUG_EXECUTE_IF("simulate_index_file_delete_failure", {
-        /* This simulation causes the delete to fail */
-        static char first_char = index_file_name[0];
-        index_file_name[0] = 0;
-        sql_print_information("Retrying delete");
-        if (failure_trials == 1) index_file_name[0] = first_char;
-      };);
-      file_delete_status = !(mysql_file_delete(key_file_binlog_index,
-                                               index_file_name, MYF(MY_WME)));
-      --failure_trials;
-      if (!file_delete_status) {
-        my_sleep(1000);
-        /* Clear the error before retrying. */
-        if (failure_trials > 0) thd->clear_error();
-      }
-    }
-
-    if (!file_delete_status) {
-      error = -1;
-      LogErr(ERROR_LEVEL,
-             ER_BINLOG_FAILED_TO_DELETE_INDEX_FILE_WHILE_REBUILDING,
-             index_file_name);
-      /*
-        Delete Crash safe file index file here and recover the binlog.index
-        state(index_file io_cache) from old binlog.index content.
-       */
-      mysql_file_delete(key_file_binlog_index, crash_safe_index_file_name,
-                        MYF(0));
-
-      goto recoverable_err;
-    }
-  }
-
-  DBUG_EXECUTE_IF("crash_create_before_rename_index_file", DBUG_SUICIDE(););
-  /*
-    Sometimes an outsider can lock index files for temporary viewing
-    purpose. For eg: MEB locks binlog.index/relaylog.index to view
-    the content of the file. During that small period of time, rename
-    of the file is not possible on some platforms(Eg: Windows)
-    Server should retry the rename operation for few times instead of panicking
-    immediately.
-  */
-  failure_trials = MYSQL_BIN_LOG::MAX_RETRIES_FOR_DELETE_RENAME_FAILURE;
-  while ((file_rename_status == false) && (failure_trials > 0)) {
-    DBUG_EXECUTE_IF("simulate_crash_safe_index_file_rename_failure", {
-      /* This simulation causes the rename to fail */
-      static char first_char = index_file_name[0];
-      index_file_name[0] = 0;
-      sql_print_information("Retrying rename");
-      if (failure_trials == 1) index_file_name[0] = first_char;
-    };);
-    file_rename_status =
-        !(my_rename(crash_safe_index_file_name, index_file_name, MYF(MY_WME)));
-    --failure_trials;
-    if (!file_rename_status) {
-      my_sleep(1000);
-      /* Clear the error before retrying. */
-      if (failure_trials > 0) thd->clear_error();
-    }
-  }
-  if (!file_rename_status) {
-    error = -1;
-    LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_RENAME_INDEX_FILE_WHILE_REBUILDING,
-           index_file_name);
-    goto fatal_err;
-  }
-  DBUG_EXECUTE_IF("crash_create_after_rename_index_file", DBUG_SUICIDE(););
-
-recoverable_err:
-  if ((fd = mysql_file_open(key_file_binlog_index, index_file_name,
-                            O_RDWR | O_CREAT, MYF(MY_WME))) < 0 ||
-      mysql_file_sync(fd, MYF(MY_WME)) ||
-      init_io_cache_ext(&index_file, fd, IO_SIZE, READ_CACHE,
-                        mysql_file_seek(fd, 0L, MY_SEEK_END, MYF(0)), false,
-                        MYF(MY_WME | MY_WAIT_IF_FULL),
-                        key_file_binlog_index_cache)) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_OPEN_INDEX_FILE_AFTER_REBUILDING,
-           index_file_name);
-    goto fatal_err;
-  }
-
-  if (need_lock_index) mysql_mutex_unlock(&LOCK_index);
-  return error;
-
-fatal_err:
-  /*
-    This situation is very very rare to happen (unless there is some serious
-    memory related issues like OOM) and should be treated as fatal error.
-    Hence it is better to bring down the server without respecting
-    'binlog_error_action' value here.
-  */
-  exec_binlog_error_action_abort(
-      "MySQL server failed to update the "
-      "binlog.index file's content properly. "
-      "It might not be in sync with available "
-      "binlogs and the binlog.index file state is in "
-      "unrecoverable state. Aborting the server.");
-  /*
-    Server is aborted in the above function.
-    This is dead code to make compiler happy.
-   */
-  return error;
-}
-
-/**
-  Append log file name to index file.
-
-  - To make crash safe, we copy all the content of index file
-  to crash safe index file firstly and then append the log
-  file name to the crash safe index file. Finally move the
-  crash safe index file to index file.
-
-  @retval
-    0   ok
-  @retval
-    -1   error
-*/
-int MYSQL_BIN_LOG::add_log_to_index(uchar *log_name, size_t log_name_len,
-                                    bool need_lock_index) {
-  DBUG_TRACE;
-
-  if (open_crash_safe_index_file()) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_OPEN_TMP_INDEX,
-           "MYSQL_BIN_LOG::add_log_to_index");
-    goto err;
-  }
-
-  if (copy_file(&index_file, &crash_safe_index_file, 0)) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_COPY_INDEX_TO_TMP,
-           "MYSQL_BIN_LOG::add_log_to_index");
-    goto err;
-  }
-
-  if (my_b_write(&crash_safe_index_file, log_name, log_name_len) ||
-      my_b_write(&crash_safe_index_file, pointer_cast<const uchar *>("\n"),
-                 1) ||
-      flush_io_cache(&crash_safe_index_file) ||
-      mysql_file_sync(crash_safe_index_file.file, MYF(MY_WME))) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_APPEND_LOG_TO_TMP_INDEX, log_name);
-    goto err;
-  }
-
-  if (close_crash_safe_index_file()) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_CLOSE_TMP_INDEX,
-           "MYSQL_BIN_LOG::add_log_to_index");
-    goto err;
-  }
-
-  if (move_crash_safe_index_file_to_index_file(need_lock_index)) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_MOVE_TMP_TO_INDEX,
-           "MYSQL_BIN_LOG::add_log_to_index");
-    goto err;
-  }
-
-  return 0;
-
-err:
-  return -1;
-}
-
-int MYSQL_BIN_LOG::get_current_log(LOG_INFO *linfo,
+int MYSQL_BIN_LOG::get_current_log(Log_info *linfo,
                                    bool need_lock_log /*true*/) {
   if (need_lock_log) mysql_mutex_lock(&LOCK_log);
   int ret = raw_get_current_log(linfo);
@@ -5520,7 +4773,7 @@ int MYSQL_BIN_LOG::get_current_log(LOG_INFO *linfo,
   return ret;
 }
 
-int MYSQL_BIN_LOG::raw_get_current_log(LOG_INFO *linfo) {
+int MYSQL_BIN_LOG::raw_get_current_log(Log_info *linfo) {
   strmake(linfo->log_file_name, log_file_name,
           sizeof(linfo->log_file_name) - 1);
   linfo->pos = m_binlog_file->position();
@@ -5567,212 +4820,22 @@ void MYSQL_BIN_LOG::report_cache_write_error(THD *thd, bool is_transactional) {
   }
 }
 
-static int compare_log_name(const char *log_1, const char *log_2) {
-  const char *log_1_basename = log_1 + dirname_length(log_1);
-  const char *log_2_basename = log_2 + dirname_length(log_2);
-
-  return strcmp(log_1_basename, log_2_basename);
-}
-
-/**
-  Find the position in the log-index-file for the given log name.
-
-  @param[out] linfo The found log file name will be stored here, along
-  with the byte offset of the next log file name in the index file.
-  @param log_name Filename to find in the index file, or NULL if we
-  want to read the first entry.
-  @param need_lock_index If false, this function acquires LOCK_index;
-  otherwise the lock should already be held by the caller.
-
-  @note
-    On systems without the truncate function the file will end with one or
-    more empty lines.  These will be ignored when reading the file.
-
-  @retval
-    0			ok
-  @retval
-    LOG_INFO_EOF	        End of log-index-file found
-  @retval
-    LOG_INFO_IO		Got IO error while reading file
-*/
-
-int MYSQL_BIN_LOG::find_log_pos(LOG_INFO *linfo, const char *log_name,
+int MYSQL_BIN_LOG::find_log_pos(Log_info *linfo, const char *log_name,
                                 bool need_lock_index) {
-  int error = 0;
-  char *full_fname = linfo->log_file_name;
-  char full_log_name[FN_REFLEN], fname[FN_REFLEN];
-  DBUG_TRACE;
-  full_log_name[0] = full_fname[0] = 0;
-
-  /*
-    Mutex needed because we need to make sure the file pointer does not
-    move from under our feet
-  */
-  if (need_lock_index)
-    mysql_mutex_lock(&LOCK_index);
-  else
-    mysql_mutex_assert_owner(&LOCK_index);
-
-  if (!my_b_inited(&index_file)) {
-    error = LOG_INFO_IO;
-    goto end;
-  }
-
-  // extend relative paths for log_name to be searched
-  if (log_name) {
-    if (normalize_binlog_name(full_log_name, log_name, is_relay_log)) {
-      error = LOG_INFO_EOF;
-      goto end;
-    }
-  }
-
-  DBUG_PRINT("enter", ("log_name: %s, full_log_name: %s",
-                       log_name ? log_name : "NULL", full_log_name));
-
-  /* As the file is flushed, we can't get an error here */
-  my_b_seek(&index_file, (my_off_t)0);
-
-  for (;;) {
-    size_t length;
-    my_off_t offset = my_b_tell(&index_file);
-
-    DBUG_EXECUTE_IF("simulate_find_log_pos_error", error = LOG_INFO_EOF;
-                    break;);
-    /* If we get 0 or 1 characters, this is the end of the file */
-    if ((length = my_b_gets(&index_file, fname, FN_REFLEN)) <= 1) {
-      /* Did not find the given entry; Return not found or error */
-      error = !index_file.error ? LOG_INFO_EOF : LOG_INFO_IO;
-      break;
-    }
-
-    // extend relative paths and match against full path
-    if (normalize_binlog_name(full_fname, fname, is_relay_log)) {
-      error = LOG_INFO_EOF;
-      break;
-    }
-    // if the log entry matches, null string matching anything
-    if (!log_name || !compare_log_name(full_fname, full_log_name)) {
-      DBUG_PRINT("info", ("Found log file entry"));
-      linfo->index_file_start_offset = offset;
-      linfo->index_file_offset = my_b_tell(&index_file);
-      break;
-    }
-    linfo->entry_index++;
-  }
-
-end:
-  if (need_lock_index) mysql_mutex_unlock(&LOCK_index);
-  return error;
+  return m_binlog_index_monitor.find_log_pos(linfo, log_name, need_lock_index);
 }
 
-/**
-  Find the position in the log-index-file for the given log name.
-
-  @param[out] linfo The filename will be stored here, along with the
-  byte offset of the next filename in the index file.
-
-  @param need_lock_index If true, LOCK_index will be acquired;
-  otherwise it should already be held by the caller.
-
-  @note
-    - Before calling this function, one has to call find_log_pos()
-    to set up 'linfo'
-    - Mutex needed because we need to make sure the file pointer does not move
-    from under our feet
-
-  @retval 0 ok
-  @retval LOG_INFO_EOF End of log-index-file found
-  @retval LOG_INFO_IO Got IO error while reading file
-*/
-int MYSQL_BIN_LOG::find_next_log(LOG_INFO *linfo, bool need_lock_index) {
-  int error = 0;
-  size_t length;
-  char fname[FN_REFLEN];
-  char *full_fname = linfo->log_file_name;
-
-  if (need_lock_index)
-    mysql_mutex_lock(&LOCK_index);
-  else
-    mysql_mutex_assert_owner(&LOCK_index);
-
-  if (!my_b_inited(&index_file)) {
-    error = LOG_INFO_IO;
-    goto err;
-  }
-  /* As the file is flushed, we can't get an error here */
-  my_b_seek(&index_file, linfo->index_file_offset);
-
-  linfo->index_file_start_offset = linfo->index_file_offset;
-  if ((length = my_b_gets(&index_file, fname, FN_REFLEN)) <= 1) {
-    error = !index_file.error ? LOG_INFO_EOF : LOG_INFO_IO;
-    goto err;
-  }
-
-  if (fname[0] != 0) {
-    if (normalize_binlog_name(full_fname, fname, is_relay_log)) {
-      error = LOG_INFO_EOF;
-      goto err;
-    }
-    length = strlen(full_fname);
-  }
-
-  linfo->index_file_offset = my_b_tell(&index_file);
-
-err:
-  if (need_lock_index) mysql_mutex_unlock(&LOCK_index);
-  return error;
+int MYSQL_BIN_LOG::find_next_log(Log_info *linfo, bool need_lock_index) {
+  return m_binlog_index_monitor.find_next_log(linfo, need_lock_index);
 }
 
-/**
-  Find the relay log name following the given name from relay log index file.
-
-  @param[in,out] log_name  The name is full path name.
-
-  @return return 0 if it finds next relay log. Otherwise return the error code.
-*/
 int MYSQL_BIN_LOG::find_next_relay_log(char log_name[FN_REFLEN + 1]) {
-  LOG_INFO info;
-  int error;
-  char relative_path_name[FN_REFLEN + 1];
-
-  if (fn_format(relative_path_name, log_name + dirname_length(log_name),
-                mysql_data_home, "", 0) == NullS)
-    return 1;
-
-  mysql_mutex_lock(&LOCK_index);
-
-  error = find_log_pos(&info, relative_path_name, false);
-  if (error == 0) {
-    error = find_next_log(&info, false);
-    if (error == 0) strcpy(log_name, info.log_file_name);
-  }
-
-  mysql_mutex_unlock(&LOCK_index);
-  return error;
+  return m_binlog_index_monitor.find_next_relay_log(log_name);
 }
 
 std::pair<int, std::list<std::string>> MYSQL_BIN_LOG::get_log_index(
     bool need_lock_index) {
-  DBUG_TRACE;
-  LOG_INFO log_info;
-
-  if (need_lock_index)
-    mysql_mutex_lock(&LOCK_index);
-  else
-    mysql_mutex_assert_owner(&LOCK_index);
-
-  std::list<std::string> filename_list;
-  int error = 0;
-  for (error =
-           this->find_log_pos(&log_info, nullptr, false /*need_lock_index*/);
-       error == 0;
-       error = this->find_next_log(&log_info, false /*need_lock_index*/)) {
-    filename_list.push_back(std::string(log_info.log_file_name));
-  }
-
-  if (need_lock_index) mysql_mutex_unlock(&LOCK_index);
-
-  return std::make_pair(error, filename_list);
+  return m_binlog_index_monitor.get_log_index(need_lock_index);
 }
 
 /**
@@ -5795,7 +4858,7 @@ std::pair<int, std::list<std::string>> MYSQL_BIN_LOG::get_log_index(
     1   error
 */
 bool MYSQL_BIN_LOG::reset_logs(THD *thd, bool delete_only) {
-  LOG_INFO linfo;
+  Log_info linfo;
   bool error = false;
   int err;
   const char *save_name = nullptr;
@@ -5821,7 +4884,7 @@ bool MYSQL_BIN_LOG::reset_logs(THD *thd, bool delete_only) {
     write to the index log file.
   */
   mysql_mutex_lock(&LOCK_log);
-  mysql_mutex_lock(&LOCK_index);
+  m_binlog_index_monitor.lock();
 
   if (is_relay_log)
     tsid_lock = previous_gtid_set_relaylog->get_tsid_map()->get_tsid_lock();
@@ -5884,14 +4947,16 @@ bool MYSQL_BIN_LOG::reset_logs(THD *thd, bool delete_only) {
   /* Start logging with a new file */
   close(LOG_CLOSE_INDEX | LOG_CLOSE_TO_BE_OPENED, false /*need_lock_log=false*/,
         false /*need_lock_index=false*/);
-  if ((error = my_delete_allow_opened(index_file_name,
+  if ((error = my_delete_allow_opened(m_binlog_index_monitor.get_index_fname(),
                                       MYF(0))))  // Reset (open will update)
   {
     if (my_errno() == ENOENT) {
-      push_warning_printf(
-          current_thd, Sql_condition::SL_WARNING, ER_LOG_PURGE_NO_FILE,
-          ER_THD(current_thd, ER_LOG_PURGE_NO_FILE), index_file_name);
-      LogErr(INFORMATION_LEVEL, ER_BINLOG_CANT_DELETE_FILE, index_file_name);
+      push_warning_printf(current_thd, Sql_condition::SL_WARNING,
+                          ER_LOG_PURGE_NO_FILE,
+                          ER_THD(current_thd, ER_LOG_PURGE_NO_FILE),
+                          m_binlog_index_monitor.get_index_fname());
+      LogErr(INFORMATION_LEVEL, ER_BINLOG_CANT_DELETE_FILE,
+             m_binlog_index_monitor.get_index_fname());
       set_my_errno(0);
       error = false;
     } else {
@@ -5901,8 +4966,9 @@ bool MYSQL_BIN_LOG::reset_logs(THD *thd, bool delete_only) {
                           "consider examining correspondence "
                           "of your binlog index file "
                           "to the actual binlog files",
-                          index_file_name);
-      LogErr(ERROR_LEVEL, ER_BINLOG_CANT_DELETE_FILE, index_file_name);
+                          m_binlog_index_monitor.get_index_fname());
+      LogErr(ERROR_LEVEL, ER_BINLOG_CANT_DELETE_FILE,
+             m_binlog_index_monitor.get_index_fname());
       my_error(ER_BINLOG_PURGE_FATAL_ERR, MYF(0));
       error = true;
       goto err;
@@ -5929,7 +4995,7 @@ bool MYSQL_BIN_LOG::reset_logs(THD *thd, bool delete_only) {
   }
 
   if (!delete_only) {
-    if (!open_index_file(index_file_name, nullptr,
+    if (!open_index_file(m_binlog_index_monitor.get_index_fname(), nullptr,
                          false /*need_lock_index=false*/))
       error = open_binlog(save_name, nullptr, max_size, false,
                           false /*need_lock_index=false*/,
@@ -5947,144 +5013,15 @@ err:
   if (name == nullptr)
     name = const_cast<char *>(save_name);  // restore old file-name
   tsid_lock->unlock();
-  mysql_mutex_unlock(&LOCK_index);
+  m_binlog_index_monitor.unlock();
   mysql_mutex_unlock(&LOCK_log);
-  return error;
-}
-
-/**
-  Set the name of crash safe index file.
-
-  @retval
-    0   ok
-  @retval
-    1   error
-*/
-int MYSQL_BIN_LOG::set_crash_safe_index_file_name(const char *base_file_name) {
-  int error = 0;
-  DBUG_TRACE;
-  if (fn_format(crash_safe_index_file_name, base_file_name, mysql_data_home,
-                ".index_crash_safe",
-                MYF(MY_UNPACK_FILENAME | MY_SAFE_PATH | MY_REPLACE_EXT)) ==
-      nullptr) {
-    error = 1;
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_SET_TMP_INDEX_NAME);
-  }
-  return error;
-}
-
-/**
-  Open a (new) crash safe index file.
-
-  @note
-    The crash safe index file is a special file
-    used for guaranteeing index file crash safe.
-  @retval
-    0   ok
-  @retval
-    1   error
-*/
-int MYSQL_BIN_LOG::open_crash_safe_index_file() {
-  int error = 0;
-  File file = -1;
-
-  DBUG_TRACE;
-
-  if (!my_b_inited(&crash_safe_index_file)) {
-    myf flags = MY_WME | MY_NABP | MY_WAIT_IF_FULL;
-    if (is_relay_log) flags = flags | MY_REPORT_WAITING_IF_FULL;
-
-    if ((file = my_open(crash_safe_index_file_name, O_RDWR | O_CREAT | O_TRUNC,
-                        MYF(MY_WME))) < 0 ||
-        init_io_cache(&crash_safe_index_file, file, IO_SIZE, WRITE_CACHE, 0,
-                      false, flags)) {
-      error = 1;
-      LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_OPEN_TEMPORARY_INDEX_FILE);
-    }
-  }
-  return error;
-}
-
-/**
-  Close the crash safe index file.
-
-  @note
-    The crash safe file is just closed, is not deleted.
-    Because it is moved to index file later on.
-  @retval
-    0   ok
-  @retval
-    1   error
-*/
-int MYSQL_BIN_LOG::close_crash_safe_index_file() {
-  int error = 0;
-
-  DBUG_TRACE;
-
-  if (my_b_inited(&crash_safe_index_file)) {
-    end_io_cache(&crash_safe_index_file);
-    error = my_close(crash_safe_index_file.file, MYF(0));
-  }
-  crash_safe_index_file = IO_CACHE();
-
   return error;
 }
 
 int MYSQL_BIN_LOG::remove_logs_outside_range_from_index(
     const std::string &first, const std::string &last) {
-  LOG_INFO first_linfo;
-  LOG_INFO last_linfo;
-
-  MUTEX_LOCK(g, &LOCK_index);
-  int error = find_log_pos(&first_linfo, first.c_str(), false);
-  if (error) return error;
-  error = find_log_pos(&last_linfo, last.c_str(), false);
-  if (error) return error;
-  return remove_logs_outside_range_from_index(&first_linfo, is_relay_log,
-                                              &last_linfo);
-}
-
-int MYSQL_BIN_LOG::remove_logs_outside_range_from_index(
-    LOG_INFO *start_log_info, bool need_update_threads,
-    LOG_INFO *last_log_info) {
-  my_off_t end_offset = 0;
-  if (open_crash_safe_index_file()) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_OPEN_TMP_INDEX,
-           "MYSQL_BIN_LOG::remove_logs_outside_range_from_index");
-    goto err;
-  }
-  if (last_log_info != nullptr) {
-    end_offset = last_log_info->index_file_offset;
-  }
-
-  if (copy_file(&index_file, &crash_safe_index_file,
-                start_log_info->index_file_start_offset, end_offset)) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_COPY_INDEX_TO_TMP,
-           "MYSQL_BIN_LOG::remove_logs_outside_range_from_index");
-    goto err;
-  }
-
-  if (close_crash_safe_index_file()) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_CLOSE_TMP_INDEX,
-           "MYSQL_BIN_LOG::remove_logs_outside_range_from_index");
-    goto err;
-  }
-  DBUG_EXECUTE_IF("fault_injection_copy_part_file", DBUG_SUICIDE(););
-
-  if (move_crash_safe_index_file_to_index_file(
-          false /*need_lock_index=false*/)) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_CANT_MOVE_TMP_TO_INDEX,
-           "MYSQL_BIN_LOG::remove_logs_outside_range_from_index");
-    goto err;
-  }
-
-  // now update offsets in index file for running threads
-  if (need_update_threads)
-    adjust_linfo_offsets(start_log_info->index_file_start_offset);
-  return 0;
-
-err:
-  return LOG_INFO_IO;
+  return m_binlog_index_monitor.remove_logs_outside_range_from_index(
+      first, is_relay_log, last);
 }
 
 /**
@@ -6117,15 +5054,15 @@ int MYSQL_BIN_LOG::purge_logs(const char *to_log, bool included,
   int error = 0, no_of_log_files_to_purge = 0, no_of_log_files_purged = 0;
   int no_of_threads_locking_log = 0;
   bool exit_loop = false;
-  LOG_INFO log_info;
+  Log_info log_info;
   THD *thd = current_thd;
   DBUG_TRACE;
   DBUG_PRINT("info", ("to_log= %s", to_log));
 
   if (need_lock_index)
-    mysql_mutex_lock(&LOCK_index);
+    m_binlog_index_monitor.lock();
   else
-    mysql_mutex_assert_owner(&LOCK_index);
+    m_binlog_index_monitor.assert_owner();
   if ((error =
            find_log_pos(&log_info, to_log, false /*need_lock_index=false*/))) {
     LogErr(ERROR_LEVEL, ER_BINLOG_PURGE_LOGS_CALLED_WITH_FILE_NOT_IN_INDEX,
@@ -6137,7 +5074,7 @@ int MYSQL_BIN_LOG::purge_logs(const char *to_log, bool included,
 
   no_of_log_files_to_purge = log_info.entry_index;
 
-  if ((error = open_purge_index_file(true))) {
+  if ((error = m_binlog_index_monitor.open_purge_index_file(true))) {
     LogErr(ERROR_LEVEL, ER_BINLOG_PURGE_LOGS_CANT_SYNC_INDEX_FILE);
     goto err;
   }
@@ -6170,7 +5107,8 @@ int MYSQL_BIN_LOG::purge_logs(const char *to_log, bool included,
     }
     no_of_log_files_purged++;
 
-    if ((error = register_purge_index_entry(log_info.log_file_name))) {
+    if ((error = m_binlog_index_monitor.register_purge_index_entry(
+             log_info.log_file_name))) {
       LogErr(ERROR_LEVEL, ER_BINLOG_PURGE_LOGS_CANT_COPY_TO_REGISTER_FILE,
              log_info.log_file_name);
       goto err;
@@ -6182,14 +5120,14 @@ int MYSQL_BIN_LOG::purge_logs(const char *to_log, bool included,
 
   DBUG_EXECUTE_IF("crash_purge_before_update_index", DBUG_SUICIDE(););
 
-  if ((error = sync_purge_index_file())) {
+  if ((error = m_binlog_index_monitor.sync_purge_index_file())) {
     LogErr(ERROR_LEVEL, ER_BINLOG_PURGE_LOGS_CANT_FLUSH_REGISTER_FILE);
     goto err;
   }
 
   /* We know how many files to delete. Update index file. */
-  if ((error = remove_logs_outside_range_from_index(&log_info,
-                                                    need_update_threads))) {
+  if ((error = m_binlog_index_monitor.remove_logs_outside_range_from_index(
+           &log_info, need_update_threads))) {
     LogErr(ERROR_LEVEL, ER_BINLOG_PURGE_LOGS_CANT_UPDATE_INDEX_FILE);
     goto err;
   }
@@ -6211,17 +5149,17 @@ err:
 
   int error_index = 0, close_error_index = 0;
   /* Read each entry from purge_index_file and delete the file. */
-  if (!error && is_inited_purge_index_file() &&
+  if (!error && m_binlog_index_monitor.is_inited_purge_index_file() &&
       (error_index = purge_index_entry(thd, decrease_log_space,
                                        false /*need_lock_index=false*/)))
     LogErr(ERROR_LEVEL, ER_BINLOG_PURGE_LOGS_FAILED_TO_PURGE_LOG);
 
-  close_error_index = close_purge_index_file();
+  close_error_index = m_binlog_index_monitor.close_purge_index_file();
 
   DBUG_EXECUTE_IF("crash_purge_non_critical_after_update_index",
                   DBUG_SUICIDE(););
 
-  if (need_lock_index) mysql_mutex_unlock(&LOCK_index);
+  if (need_lock_index) m_binlog_index_monitor.unlock();
 
   /*
     Error codes from purge logs take precedence.
@@ -6233,232 +5171,10 @@ err:
   return error;
 }
 
-int MYSQL_BIN_LOG::set_purge_index_file_name(const char *base_file_name) {
-  int error = 0;
-  DBUG_TRACE;
-  if (fn_format(
-          purge_index_file_name, base_file_name, mysql_data_home, ".~rec~",
-          MYF(MY_UNPACK_FILENAME | MY_SAFE_PATH | MY_REPLACE_EXT)) == nullptr) {
-    error = 1;
-    LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_SET_PURGE_INDEX_FILE_NAME);
-  }
-  return error;
-}
-
-int MYSQL_BIN_LOG::open_purge_index_file(bool destroy) {
-  int error = 0;
-  File file = -1;
-
-  DBUG_TRACE;
-
-  if (destroy) close_purge_index_file();
-
-  if (!my_b_inited(&purge_index_file)) {
-    myf flags = MY_WME | MY_NABP | MY_WAIT_IF_FULL;
-    if (is_relay_log) flags = flags | MY_REPORT_WAITING_IF_FULL;
-
-    if ((file = my_open(purge_index_file_name, O_RDWR | O_CREAT, MYF(MY_WME))) <
-            0 ||
-        init_io_cache(&purge_index_file, file, IO_SIZE,
-                      (destroy ? WRITE_CACHE : READ_CACHE), 0, false, flags)) {
-      error = 1;
-      LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_OPEN_REGISTER_FILE);
-    }
-  }
-  return error;
-}
-
-int MYSQL_BIN_LOG::close_purge_index_file() {
-  int error = 0;
-
-  DBUG_TRACE;
-
-  if (my_b_inited(&purge_index_file)) {
-    end_io_cache(&purge_index_file);
-    error = my_close(purge_index_file.file, MYF(0));
-  }
-  my_delete(purge_index_file_name, MYF(0));
-  new (&purge_index_file) IO_CACHE();
-
-  return error;
-}
-
-bool MYSQL_BIN_LOG::is_inited_purge_index_file() {
-  DBUG_TRACE;
-  return my_b_inited(&purge_index_file);
-}
-
-int MYSQL_BIN_LOG::sync_purge_index_file() {
-  int error = 0;
-  DBUG_TRACE;
-
-  if ((error = flush_io_cache(&purge_index_file)) ||
-      (error = my_sync(purge_index_file.file, MYF(MY_WME))))
-    return error;
-
-  return error;
-}
-
-int MYSQL_BIN_LOG::register_purge_index_entry(const char *entry) {
-  int error = 0;
-  DBUG_TRACE;
-
-  if ((error = my_b_write(&purge_index_file, (const uchar *)entry,
-                          strlen(entry))) ||
-      (error = my_b_write(&purge_index_file, (const uchar *)"\n", 1)))
-    return error;
-
-  return error;
-}
-
-int MYSQL_BIN_LOG::register_create_index_entry(const char *entry) {
-  DBUG_TRACE;
-  return register_purge_index_entry(entry);
-}
-
 int MYSQL_BIN_LOG::purge_index_entry(THD *thd, ulonglong *decrease_log_space,
                                      bool need_lock_index) {
-  MY_STAT s;
-  int error = 0;
-  LOG_INFO log_info;
-  LOG_INFO check_log_info;
-
-  DBUG_TRACE;
-
-  assert(my_b_inited(&purge_index_file));
-
-  if ((error =
-           reinit_io_cache(&purge_index_file, READ_CACHE, 0, false, false))) {
-    LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_REINIT_REGISTER_FILE);
-    goto err;
-  }
-
-  for (;;) {
-    size_t length;
-
-    if ((length = my_b_gets(&purge_index_file, log_info.log_file_name,
-                            FN_REFLEN)) <= 1) {
-      if (purge_index_file.error) {
-        error = purge_index_file.error;
-        LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_READ_REGISTER_FILE, error);
-        goto err;
-      }
-
-      /* Reached EOF */
-      break;
-    }
-
-    /* Get rid of the trailing '\n' */
-    log_info.log_file_name[length - 1] = 0;
-
-    if (!mysql_file_stat(m_key_file_log, log_info.log_file_name, &s, MYF(0))) {
-      if (my_errno() == ENOENT) {
-        /*
-          It's not fatal if we can't stat a log file that does not exist;
-          If we could not stat, we won't delete.
-        */
-        if (thd) {
-          push_warning_printf(
-              thd, Sql_condition::SL_WARNING, ER_LOG_PURGE_NO_FILE,
-              ER_THD(thd, ER_LOG_PURGE_NO_FILE), log_info.log_file_name);
-        }
-        LogErr(INFORMATION_LEVEL, ER_CANT_STAT_FILE, log_info.log_file_name);
-        set_my_errno(0);
-      } else {
-        /*
-          Other than ENOENT are fatal
-        */
-        if (thd) {
-          push_warning_printf(thd, Sql_condition::SL_WARNING,
-                              ER_BINLOG_PURGE_FATAL_ERR,
-                              "a problem with getting info on being purged %s; "
-                              "consider examining correspondence "
-                              "of your binlog index file "
-                              "to the actual binlog files",
-                              log_info.log_file_name);
-        } else {
-          LogErr(INFORMATION_LEVEL,
-                 ER_BINLOG_CANT_DELETE_LOG_FILE_DOES_INDEX_MATCH_FILES,
-                 log_info.log_file_name);
-        }
-        error = LOG_INFO_FATAL;
-        goto err;
-      }
-    } else {
-      if ((error = find_log_pos(&check_log_info, log_info.log_file_name,
-                                need_lock_index))) {
-        if (error != LOG_INFO_EOF) {
-          if (thd) {
-            push_warning_printf(thd, Sql_condition::SL_WARNING,
-                                ER_BINLOG_PURGE_FATAL_ERR,
-                                "a problem with deleting %s and "
-                                "reading the binlog index file",
-                                log_info.log_file_name);
-          } else {
-            LogErr(INFORMATION_LEVEL,
-                   ER_BINLOG_CANT_DELETE_FILE_AND_READ_BINLOG_INDEX,
-                   log_info.log_file_name);
-          }
-          goto err;
-        }
-
-        error = 0;
-        if (!is_relay_log) {
-          // Only called when purging binlog
-          ha_binlog_index_purge_file(thd, log_info.log_file_name);
-        }
-
-        DBUG_PRINT("info", ("purging %s", log_info.log_file_name));
-        if (!mysql_file_delete(key_file_binlog, log_info.log_file_name,
-                               MYF(0))) {
-          DBUG_EXECUTE_IF("wait_in_purge_index_entry", {
-            const char action[] =
-                "now SIGNAL in_purge_index_entry WAIT_FOR go_ahead_sql";
-            assert(!debug_sync_set_action(thd, STRING_WITH_LEN(action)));
-            DBUG_SET("-d,wait_in_purge_index_entry");
-          };);
-
-          if (decrease_log_space) *decrease_log_space -= s.st_size;
-        } else {
-          if (my_errno() == ENOENT) {
-            if (thd) {
-              push_warning_printf(
-                  thd, Sql_condition::SL_WARNING, ER_LOG_PURGE_NO_FILE,
-                  ER_THD(thd, ER_LOG_PURGE_NO_FILE), log_info.log_file_name);
-            }
-            LogErr(INFORMATION_LEVEL, ER_BINLOG_CANT_DELETE_FILE,
-                   log_info.log_file_name);
-            set_my_errno(0);
-          } else {
-            if (thd) {
-              push_warning_printf(thd, Sql_condition::SL_WARNING,
-                                  ER_BINLOG_PURGE_FATAL_ERR,
-                                  "a problem with deleting %s; "
-                                  "consider examining correspondence "
-                                  "of your binlog index file "
-                                  "to the actual binlog files",
-                                  log_info.log_file_name);
-            } else {
-              LogErr(INFORMATION_LEVEL,
-                     ER_BINLOG_CANT_DELETE_LOG_FILE_DOES_INDEX_MATCH_FILES,
-                     log_info.log_file_name);
-            }
-            if (my_errno() == EMFILE) {
-              DBUG_PRINT("info", ("my_errno: %d, set ret = LOG_INFO_EMFILE",
-                                  my_errno()));
-              error = LOG_INFO_EMFILE;
-              goto err;
-            }
-            error = LOG_INFO_FATAL;
-            goto err;
-          }
-        }
-      }
-    }
-  }
-
-err:
-  return error;
+  return m_binlog_index_monitor.purge_index_entry(
+      thd, decrease_log_space, m_key_file_log, need_lock_index);
 }
 
 /**
@@ -6485,13 +5201,13 @@ int MYSQL_BIN_LOG::purge_logs_before_date(time_t purge_time, bool auto_purge) {
   int no_of_threads_locking_log = 0, no_of_log_files_purged = 0;
   bool log_is_active = false, log_is_in_use = false;
   char to_log[FN_REFLEN], copy_log_in_use[FN_REFLEN];
-  LOG_INFO log_info;
+  Log_info log_info;
   MY_STAT stat_area;
   THD *thd = current_thd;
 
   DBUG_TRACE;
 
-  mysql_mutex_lock(&LOCK_index);
+  m_binlog_index_monitor.lock();
   to_log[0] = 0;
 
   if ((error = find_log_pos(&log_info, NullS, false /*need_lock_index=false*/)))
@@ -6581,7 +5297,7 @@ int MYSQL_BIN_LOG::purge_logs_before_date(time_t purge_time, bool auto_purge) {
                      : 0);
 
 err:
-  mysql_mutex_unlock(&LOCK_index);
+  m_binlog_index_monitor.unlock();
   return error;
 }
 
@@ -6688,7 +5404,8 @@ int MYSQL_BIN_LOG::new_file_impl(
     bool need_lock_log, Format_description_log_event *extra_description_event) {
   int error = 0;
   bool close_on_error = false;
-  char new_name[FN_REFLEN], *new_name_ptr = nullptr, *old_name, *file_to_open;
+  char new_name[FN_REFLEN], *new_name_ptr = nullptr, *old_name;
+  const char *file_to_open;
   const size_t ERR_CLOSE_MSG_LEN = 1024;
   char close_on_error_msg[ERR_CLOSE_MSG_LEN];
   memset(close_on_error_msg, 0, sizeof close_on_error_msg);
@@ -6715,10 +5432,10 @@ int MYSQL_BIN_LOG::new_file_impl(
    */
   wait_for_prep_xids();
 
-  mysql_mutex_lock(&LOCK_index);
+  m_binlog_index_monitor.lock();
 
   mysql_mutex_assert_owner(&LOCK_log);
-  mysql_mutex_assert_owner(&LOCK_index);
+  m_binlog_index_monitor.assert_owner();
 
   if (DBUG_EVALUATE_IF("expire_logs_always", 0, 1) &&
       (error = ha_flush_logs(true))) {
@@ -6843,8 +5560,8 @@ int MYSQL_BIN_LOG::new_file_impl(
   */
 
   /* reopen index binlog file, BUG#34582 */
-  file_to_open = index_file_name;
-  error = open_index_file(index_file_name, nullptr,
+  file_to_open = m_binlog_index_monitor.get_index_fname();
+  error = open_index_file(m_binlog_index_monitor.get_index_fname(), nullptr,
                           false /*need_lock_index=false*/);
   if (!error) {
     /* reopen the binary log file. */
@@ -6899,7 +5616,7 @@ end:
           false /*need_lock_index=false*/);
   }
 
-  mysql_mutex_unlock(&LOCK_index);
+  m_binlog_index_monitor.unlock();
   if (need_lock_log) mysql_mutex_unlock(&LOCK_log);
 
   DEBUG_SYNC(current_thd, "after_disable_binlog");
@@ -7506,16 +6223,16 @@ end:
   return error;
 }
 
-void MYSQL_BIN_LOG::register_log_info(LOG_INFO *log_info) {
+void MYSQL_BIN_LOG::register_log_info(Log_info *log_info) {
   DBUG_TRACE;
   MUTEX_LOCK(lock, &LOCK_log_info);
-  log_info_set.insert(log_info);
+  m_binlog_index_monitor.register_log_info(log_info);
 }
 
-void MYSQL_BIN_LOG::unregister_log_info(LOG_INFO *log_info) {
+void MYSQL_BIN_LOG::unregister_log_info(Log_info *log_info) {
   DBUG_TRACE;
   MUTEX_LOCK(lock, &LOCK_log_info);
-  log_info_set.erase(log_info);
+  m_binlog_index_monitor.unregister_log_info(log_info);
 }
 
 int MYSQL_BIN_LOG::log_in_use(const char *log_name) {
@@ -7524,44 +6241,14 @@ int MYSQL_BIN_LOG::log_in_use(const char *log_name) {
   if (current_thd)
     DEBUG_SYNC(current_thd, "purge_logs_after_lock_index_before_thread_count");
 #endif
-
-  mysql_mutex_assert_owner(&LOCK_index);
   MUTEX_LOCK(lock_log_info, &LOCK_log_info);
-
-  int count = 0;
-  int log_name_len = strlen(log_name) + 1;
-
-  std::for_each(
-      log_info_set.cbegin(), log_info_set.cend(),
-      [log_name, log_name_len, &count](LOG_INFO *log_info) {
-        if (!strncmp(log_name, log_info->log_file_name, log_name_len)) {
-          LogErr(WARNING_LEVEL, ER_BINLOG_FILE_BEING_READ_NOT_PURGED, log_name,
-                 log_info->thread_id);
-          count++;
-        }
-      });
-
-  return count;
+  return m_binlog_index_monitor.log_in_use(log_name);
 }
 
 void MYSQL_BIN_LOG::adjust_linfo_offsets(my_off_t purge_offset) {
   DBUG_TRACE;
-
-  mysql_mutex_assert_owner(&LOCK_index);
   MUTEX_LOCK(lock_log_info, &LOCK_log_info);
-
-  std::for_each(log_info_set.cbegin(), log_info_set.cend(),
-                [purge_offset](LOG_INFO *log_info) {
-                  /*
-                    Index file offset can be less that purge offset only if
-                    we just started reading the index file. In that case
-                    we have nothing to adjust.
-                  */
-                  if (log_info->index_file_offset < purge_offset)
-                    log_info->fatal = (log_info->index_file_offset != 0);
-                  else
-                    log_info->index_file_offset -= purge_offset;
-                });
+  m_binlog_index_monitor.adjust_linfo_offsets(purge_offset);
 }
 
 /**
@@ -7833,20 +6520,12 @@ void MYSQL_BIN_LOG::close(
     The following test is needed even if is_open() is not set, as we may have
     called a not complete close earlier and the index file is still open.
   */
-
-  if (need_lock_index)
-    mysql_mutex_lock(&LOCK_index);
-  else
-    mysql_mutex_assert_owner(&LOCK_index);
-
-  if ((exiting & LOG_CLOSE_INDEX) && my_b_inited(&index_file)) {
-    end_io_cache(&index_file);
-    if (mysql_file_close(index_file.file, MYF(0)) < 0 && !write_error) {
+  if (exiting & LOG_CLOSE_INDEX) {
+    if (m_binlog_index_monitor.close_index_file(need_lock_index) < 0 &&
+        !write_error) {
       report_binlog_write_error();
     }
   }
-
-  if (need_lock_index) mysql_mutex_unlock(&LOCK_index);
 
   atomic_log_state =
       (exiting & LOG_CLOSE_TO_BE_OPENED) ? LOG_TO_BE_OPENED : LOG_CLOSED;
@@ -7922,7 +6601,7 @@ bool MYSQL_BIN_LOG::read_binlog_in_use_flag(
 }
 
 int MYSQL_BIN_LOG::open_binlog(const char *opt_name) {
-  LOG_INFO log_info;
+  Log_info log_info;
   int error = 1;
 
   /*
@@ -7933,7 +6612,7 @@ int MYSQL_BIN_LOG::open_binlog(const char *opt_name) {
   assert(total_ha_2pc > 1 || (1 == total_ha_2pc && opt_bin_log));
   assert(opt_name && opt_name[0]);
 
-  if (!my_b_inited(&index_file)) {
+  if (!m_binlog_index_monitor.is_inited_index_file()) {
     /* There was a failure to open the index file, can't open the binlog */
     cleanup();
     return 1;
@@ -8096,29 +6775,7 @@ void MYSQL_BIN_LOG::close() {}
 */
 int MYSQL_BIN_LOG::prepare(THD *thd, bool all) {
   DBUG_TRACE;
-
-  assert(opt_bin_log);
-
-  /*
-    Set HA_IGNORE_DURABILITY to not flush the prepared record of the
-    transaction to the log of storage engine (for example, InnoDB
-    redo log) during the prepare phase. So that we can flush prepared
-    records of transactions to the log of storage engine in a group
-    right before flushing them to binary log during binlog group
-    commit flush stage. Reset to HA_REGULAR_DURABILITY at the
-    beginning of parsing next command.
-  */
-  thd->durability_property = HA_IGNORE_DURABILITY;
-
-  CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP("before_prepare_in_engines");
-  int error = ha_prepare_low(thd, all);
-
-  CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP("after_ha_prepare_low");
-  // Invoke `commit` if we're dealing with `XA PREPARE` in order to use BCG
-  // to write the event to file.
-  if (!error && all && is_xa_prepare(thd)) return this->commit(thd, true);
-
-  return error;
+  return m_tc_log_processing->prepare(this, thd, all);
 }
 
 /**
@@ -8157,6 +6814,8 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
   bool trx_stuff_logged = false;
   bool skip_commit = is_loggable_xa_prepare(thd);
   bool is_atomic_ddl = false;
+  bool data_captured = false;
+
   auto xs = thd->get_transaction()->xid_state();
   raii::Sentry<> reset_detached_guard{[&]() -> void {
     // XID_STATE may have been used to hold metadata for a detached transaction.
@@ -8179,7 +6838,8 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
   Scope_guard guard_applier_wait_enabled(
       [&thd]() { thd->disable_low_level_commit_ordering(); });
 
-  if (is_current_stmt_binlog_enabled_and_caches_empty(thd)) {
+  if (is_current_stmt_binlog_enabled_and_caches_empty(thd) ||
+      !mysql_bin_log.is_persistence_enabled()) {
     thd->enable_low_level_commit_ordering();
   }
   /*
@@ -8344,7 +7004,9 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
     to the binary log so we have to report this as a "bad" failure
     (failed to commit, but logged something).
   */
-  if (stmt_stuff_logged || trx_stuff_logged) {
+  data_captured = stmt_stuff_logged || trx_stuff_logged;
+
+  if (data_captured) {
     CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP("before_invoke_before_commit_hook");
     if (RUN_HOOK(
             transaction, before_commit,
@@ -8355,7 +7017,7 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
         DBUG_EVALUATE_IF("simulate_failure_in_before_commit_hook", true,
                          false)) {
       if (!(thd->lex->sql_command == SQLCOM_XA_COMMIT && !one_phase)) {
-        trx_coordinator::rollback_in_engines(thd, all);
+        (void)m_tc_log_processing->rollback_in_engines(thd, all);
       }
       gtid_state->update_on_rollback(thd);
       thd_get_cache_mngr(thd)->reset();
@@ -8375,7 +7037,7 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
         (DBUG_EVALUATE_IF("simulate_transaction_rollback_request", true,
                           false))) {
       if (!(thd->lex->sql_command == SQLCOM_XA_COMMIT && !one_phase)) {
-        trx_coordinator::rollback_in_engines(thd, all);
+        (void)m_tc_log_processing->rollback_in_engines(thd, all);
       }
       gtid_state->update_on_rollback(thd);
       thd_get_cache_mngr(thd)->reset();
@@ -8457,6 +7119,11 @@ std::pair<int, my_off_t> MYSQL_BIN_LOG::flush_thread_caches(THD *thd) {
   return std::make_pair(error, bytes);
 }
 
+void MYSQL_BIN_LOG::reset_thread_caches(THD *thd) {
+  binlog_cache_mngr *cache_mngr = thd_get_cache_mngr(thd);
+  return cache_mngr->reset();
+}
+
 void MYSQL_BIN_LOG::init_thd_variables(THD *thd, bool all, bool skip_commit) {
   /*
     These values are used while committing a transaction, so clear
@@ -8490,92 +7157,6 @@ void MYSQL_BIN_LOG::init_thd_variables(THD *thd, bool all, bool skip_commit) {
   */
   thd->get_transaction()->m_flags.ready_preempt = false;
 #endif
-}
-
-THD *MYSQL_BIN_LOG::fetch_and_process_flush_stage_queue(
-    const bool check_and_skip_flush_logs) {
-  /*
-    Fetch the entire flush queue and empty it, so that the next batch
-    has a leader. We must do this before invoking ha_flush_logs(...)
-    for guaranteeing to flush prepared records of transactions before
-    flushing them to binary log, which is required by crash recovery.
-  */
-  Commit_stage_manager::get_instance().lock_queue(
-      Commit_stage_manager::BINLOG_FLUSH_STAGE);
-
-  THD *first_seen =
-      Commit_stage_manager::get_instance().fetch_queue_skip_acquire_lock(
-          Commit_stage_manager::BINLOG_FLUSH_STAGE);
-  assert(first_seen != nullptr);
-
-  THD *commit_order_thd =
-      Commit_stage_manager::get_instance().fetch_queue_skip_acquire_lock(
-          Commit_stage_manager::COMMIT_ORDER_FLUSH_STAGE);
-
-  Commit_stage_manager::get_instance().unlock_queue(
-      Commit_stage_manager::BINLOG_FLUSH_STAGE);
-
-  if (!check_and_skip_flush_logs ||
-      (check_and_skip_flush_logs && commit_order_thd != nullptr)) {
-    /*
-      We flush prepared records of transactions to the log of storage
-      engine (for example, InnoDB redo log) in a group right before
-      flushing them to binary log.
-    */
-    ha_flush_logs(true);
-  }
-
-  /*
-    The transactions are flushed to the disk and so threads
-    executing slave preserve commit order can be unblocked.
-  */
-  Commit_stage_manager::get_instance()
-      .process_final_stage_for_ordered_commit_group(commit_order_thd);
-  return first_seen;
-}
-
-int MYSQL_BIN_LOG::process_flush_stage_queue(my_off_t *total_bytes_var,
-                                             THD **out_queue_var) {
-  DBUG_TRACE;
-#ifndef NDEBUG
-  // number of flushes per group.
-  int no_flushes = 0;
-#endif
-  assert(total_bytes_var && out_queue_var);
-  my_off_t total_bytes = 0;
-  int flush_error = 1;
-  mysql_mutex_assert_owner(&LOCK_log);
-
-  THD *first_seen = fetch_and_process_flush_stage_queue();
-  DBUG_EXECUTE_IF("crash_after_flush_engine_log", DBUG_SUICIDE(););
-  CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP("before_write_binlog");
-  assign_automatic_gtids_to_flush_group(first_seen);
-  // Flush thread caches to binary log.
-  for (THD *head = first_seen; head; head = head->next_to_commit) {
-    // signal_done() owns the final transition to false. After the special
-    // commit-order/binlog leader handoff, binlog queue members must still be
-    // pending before they enter the remaining group commit stages.
-    assert(head->tx_commit_pending);
-    Thd_backup_and_restore switch_thd(current_thd, head);
-    const auto [error, flushed_bytes] = flush_thread_caches(head);
-    total_bytes += flushed_bytes;
-    if (flush_error == 1) flush_error = error;
-#ifndef NDEBUG
-    no_flushes++;
-#endif
-  }
-
-  *out_queue_var = first_seen;
-  *total_bytes_var = total_bytes;
-
-  first_seen->rpl_thd_ctx.binlog_group_commit_ctx().set_max_size_exceeded(
-      total_bytes > 0 &&
-      (m_binlog_file->get_real_file_size() >= (my_off_t)max_size ||
-       DBUG_EVALUATE_IF("simulate_max_binlog_size", true, false)));
-#ifndef NDEBUG
-  DBUG_PRINT("info", ("no_flushes:= %d", no_flushes));
-#endif
-  return flush_error;
 }
 
 /**
@@ -8633,7 +7214,7 @@ void MYSQL_BIN_LOG::process_commit_stage_queue(THD *thd, THD *first) {
     bool all = head->get_transaction()->m_flags.real_commit;
     assert(!head->get_transaction()->m_flags.commit_low ||
            head->get_transaction()->m_flags.ready_preempt);
-    ::finish_transaction_in_engines(head, all, false);
+    finish_transaction_in_engines(head, all, false);
     DBUG_PRINT("debug", ("commit_error: %d, commit_pending: %s",
                          head->commit_error, YESNO(head->tx_commit_pending)));
   }
@@ -8809,7 +7390,7 @@ int MYSQL_BIN_LOG::finish_commit(THD *thd) {
   auto committed_low = thd->get_transaction()->m_flags.commit_low;
 
   assert(thd->commit_error != THD::CE_COMMIT_ERROR);
-  ::finish_transaction_in_engines(thd, all, false);
+  finish_transaction_in_engines(thd, all, false);
 
   // If the ordered commit didn't update the GTIDs for this thd yet
   // at process_commit_stage_queue (i.e. --binlog-order-commits=0)
@@ -8845,6 +7426,7 @@ int MYSQL_BIN_LOG::finish_commit(THD *thd) {
   assert(!thd_get_cache_mngr(thd)->dbug_any_finalized());
   DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
                         thd->commit_error));
+
   /*
     flush or sync errors are handled by the leader of the group
     (using binlog_error_action). Hence treat only COMMIT_ERRORs as errors.
@@ -8852,10 +7434,16 @@ int MYSQL_BIN_LOG::finish_commit(THD *thd) {
   return thd->commit_error == THD::CE_COMMIT_ERROR;
 }
 
+void MYSQL_BIN_LOG::finish_transaction_in_engines(THD *thd, bool all,
+                                                  bool run_after_commit) {
+  m_tc_log_processing->finish_transaction_in_engines(thd, all,
+                                                     run_after_commit);
+}
+
 /**
    Auxiliary function used in ordered_commit.
 */
-static inline int call_after_sync_hook(THD *queue_head) {
+int MYSQL_BIN_LOG::call_after_sync_hook(THD *queue_head) {
   const char *log_file = nullptr;
   my_off_t pos = 0;
 
@@ -8941,8 +7529,8 @@ void MYSQL_BIN_LOG::handle_binlog_flush_or_sync_error(THD *thd,
 
 int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
   DBUG_TRACE;
-  int flush_error = 0, sync_error = 0;
   my_off_t total_bytes = 0;
+  int flush_error = 0, sync_error = 0;
 
   CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP("before_assign_session_to_bgc_ticket");
   thd->rpl_thd_ctx.binlog_group_commit_ctx().assign_ticket();
@@ -8974,9 +7562,10 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
     Commit_order_manager maintains it own queue and its own order for the
     commit. So Stage#0 doesn't maintain separate StageID.
   */
-  if (Commit_order_manager::wait_for_its_turn_before_flush_stage(thd) ||
-      ending_trans(thd, all) ||
-      Commit_order_manager::get_rollback_status(thd)) {
+  if (mysql_bin_log.is_persistence_enabled() &&
+      (Commit_order_manager::wait_for_its_turn_before_flush_stage(thd) ||
+       ending_trans(thd, all) ||
+       Commit_order_manager::get_rollback_status(thd))) {
     if (Commit_order_manager::wait(thd)) {
       return thd->commit_error;
     }
@@ -8990,9 +7579,8 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
     anything more since it is possible that a thread entered and
     appointed itself leader for the flush phase.
   */
-
   if (change_stage(thd, Commit_stage_manager::BINLOG_FLUSH_STAGE, thd, nullptr,
-                   &LOCK_log)) {
+                   get_log_lock())) {
     DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
                           thd->commit_error));
     return finish_commit(thd);
@@ -9003,8 +7591,9 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
   my_off_t flush_end_pos = 0;
   bool update_binlog_end_pos_after_sync;
   if (unlikely(!is_open())) {
-    final_queue = fetch_and_process_flush_stage_queue(true);
-    leave_mutex_before_commit_stage = &LOCK_log;
+    final_queue =
+        m_tc_log_processing->fetch_and_process_flush_stage_queue(true);
+    leave_mutex_before_commit_stage = get_log_lock();
     /*
       binary log is closed, flush stage and sync stage should be
       ignored. Binlog cache should be cleared, but instead of doing
@@ -9014,7 +7603,8 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
     goto commit_stage;
   }
   DEBUG_SYNC(thd, "waiting_in_the_middle_of_flush_stage");
-  flush_error = process_flush_stage_queue(&total_bytes, &wait_queue);
+  flush_error = m_tc_log_processing->process_flush_stage_queue(
+      this, &total_bytes, &wait_queue);
 
   if (flush_error == 0 && total_bytes > 0)
     flush_error = flush_cache_to_file(&flush_end_pos);
@@ -9028,8 +7618,9 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
     executed before the before/after_send_hooks on the dump thread
     preventing race conditions among these plug-ins.
   */
-  if (flush_error == 0) {
-    const char *file_name_ptr = log_file_name + dirname_length(log_file_name);
+  if (flush_error == 0 && total_bytes > 0) {
+    const char *file_name_ptr =
+        get_log_file_name() + dirname_length(get_log_file_name());
     assert(flush_end_pos != 0);
     if (RUN_HOOK(binlog_storage, after_flush,
                  (thd, file_name_ptr, flush_end_pos))) {
@@ -9058,9 +7649,8 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
   /*
     Stage #2: Syncing binary log file to disk
   */
-
-  if (change_stage(thd, Commit_stage_manager::SYNC_STAGE, wait_queue, &LOCK_log,
-                   &LOCK_sync)) {
+  if (change_stage(thd, Commit_stage_manager::SYNC_STAGE, wait_queue,
+                   get_log_lock(), get_sync_lock())) {
     DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
                           thd->commit_error));
     return finish_commit(thd);
@@ -9074,7 +7664,8 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
     it is considered as a special case and delay will be executed
     for every group just like how it is done when sync_binlog= 1.
   */
-  if (!flush_error && (sync_counter + 1 >= get_sync_period()))
+  if ((get_sync_counter() + 1 >= get_sync_period()) && total_bytes > 0 &&
+      !flush_error)
     Commit_stage_manager::get_instance().wait_count_or_timeout(
         opt_binlog_group_commit_sync_no_delay_count,
         opt_binlog_group_commit_sync_delay, Commit_stage_manager::SYNC_STAGE);
@@ -9088,7 +7679,8 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
     sync_error = result.first;
   }
 
-  if (update_binlog_end_pos_after_sync && flush_error == 0 && sync_error == 0) {
+  if (update_binlog_end_pos_after_sync && total_bytes > 0 && flush_error == 0 &&
+      sync_error == 0) {
     THD *tmp_thd = final_queue;
     const char *binlog_file = nullptr;
     my_off_t pos = 0;
@@ -9107,7 +7699,7 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
 
   DEBUG_SYNC(thd, "bgc_after_sync_stage_before_commit_stage");
 
-  leave_mutex_before_commit_stage = &LOCK_sync;
+  leave_mutex_before_commit_stage = get_sync_lock();
   /*
     Stage #3: Commit all transactions in order.
 
@@ -9130,7 +7722,7 @@ commit_stage:
   if ((opt_binlog_order_commits || Clone_handler::need_commit_order()) &&
       (sync_error == 0 || binlog_error_action != ABORT_SERVER)) {
     if (change_stage(thd, Commit_stage_manager::COMMIT_STAGE, final_queue,
-                     leave_mutex_before_commit_stage, &LOCK_commit)) {
+                     leave_mutex_before_commit_stage, get_commit_lock())) {
       DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
                             thd->commit_error));
       return finish_commit(thd);
@@ -9141,7 +7733,7 @@ commit_stage:
     DBUG_EXECUTE_IF("semi_sync_3-way_deadlock",
                     DEBUG_SYNC(thd, "before_process_commit_stage_queue"););
 
-    if (flush_error == 0 && sync_error == 0)
+    if (total_bytes > 0 && flush_error == 0 && sync_error == 0)
       sync_error = call_after_sync_hook(commit_queue);
 
     /*
@@ -9165,7 +7757,8 @@ commit_stage:
      * After commit stage
      */
     if (change_stage(thd, Commit_stage_manager::AFTER_COMMIT_STAGE,
-                     commit_queue, &LOCK_commit, &LOCK_after_commit)) {
+                     commit_queue, get_commit_lock(),
+                     get_after_commit_lock())) {
       DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
                             thd->commit_error));
       return finish_commit(thd);
@@ -9178,7 +7771,7 @@ commit_stage:
     process_after_commit_stage_queue(thd, after_commit_queue);
 
     final_queue = after_commit_queue;
-    mysql_mutex_unlock(&LOCK_after_commit);
+    mysql_mutex_unlock(get_after_commit_lock());
   } else {
     if (leave_mutex_before_commit_stage)
       mysql_mutex_unlock(leave_mutex_before_commit_stage);
@@ -9211,6 +7804,8 @@ commit_stage:
   */
   (void)finish_commit(thd);
   DEBUG_SYNC(thd, "bgc_after_commit_stage_before_rotation");
+  CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP(
+      "bgc_after_commit_stage_before_rotation_timestamp");
 
   /*
     If we need to rotate, we do it without commit error.
@@ -9230,13 +7825,13 @@ commit_stage:
 
     DEBUG_SYNC(thd, "ready_to_do_rotation");
     bool check_purge = false;
-    mysql_mutex_lock(&LOCK_log);
+    mysql_mutex_lock(get_log_lock());
     /*
       If rotate fails then depends on binlog_error_action variable
       appropriate action will be taken inside rotate call.
     */
     int error = rotate(force_rotate, &check_purge);
-    mysql_mutex_unlock(&LOCK_log);
+    mysql_mutex_unlock(get_log_lock());
 
     if (error)
       thd->commit_error = THD::CE_COMMIT_ERROR;
@@ -9391,13 +7986,29 @@ void MYSQL_BIN_LOG::update_binlog_end_pos(bool need_lock) {
   if (need_lock) unlock_binlog_end_pos();
 }
 
-inline void MYSQL_BIN_LOG::update_binlog_end_pos(const char *file,
-                                                 my_off_t pos) {
+void MYSQL_BIN_LOG::update_binlog_end_pos(const char *file, my_off_t pos) {
   lock_binlog_end_pos();
   if (is_active(file) && (pos > atomic_binlog_end_pos))
     atomic_binlog_end_pos = pos;
   signal_update();
   unlock_binlog_end_pos();
+}
+
+bool MYSQL_BIN_LOG::binlog_register_observer() {
+  return m_tc_log_processing->binlog_register_observer();
+}
+
+void MYSQL_BIN_LOG::binlog_unregister_observer() {
+  m_tc_log_processing->binlog_unregister_observer();
+}
+
+[[nodiscard]] bool MYSQL_BIN_LOG::is_persistence_enabled() {
+  return m_tc_log_processing->is_persistence_enabled();
+}
+
+void MYSQL_BIN_LOG::set_tc_log_processing(
+    std::shared_ptr<Binlog_tc_log_processing> tc_log_processing) {
+  m_tc_log_processing = std::move(tc_log_processing);
 }
 
 bool THD::is_binlog_cache_empty(bool is_transactional) const {
@@ -9950,6 +8561,80 @@ const char *get_locked_tables_mode_name(
 }
 #endif
 
+/// Emit a deprecation warning when a transaction or statement writes to tables
+/// of multiple engines, if at least one of those engines is non-transactional
+/// or non-composable (see below for definition of composable).
+///
+/// InnoDB and Blackhole are composable storage engines, and the others are not.
+///
+/// We use the term *composable storage engine*. This refers to engines that are
+/// not just transactional (when used alone), but even transactional when used
+/// together with other composable storage engines. While all of InnoDB,
+/// Blackhole, and NDB are  transactional, only InnoDB and Blackhole are
+/// composable; NDB is non-composable due to the way it writes the binary log.
+/// All non-transactional engines are non-composable.
+void THD ::check_and_emit_warning_for_non_composable_engines(
+    Table_ref *table_ref) {
+  for (Table_ref *table = table_ref; table; table = table->next_global) {
+    // is not a "real" table
+    if (table->is_placeholder()) return;
+    // We have already thrown a warning
+    if (get_transaction()->tracker.get_warning_already_emitted()) return;
+    // Table is not opened for writes
+    if (table->lock_descriptor().type < TL_WRITE_ALLOW_WRITE) return;
+    // the performance schema and temp tables are compatible with all engines
+    if (table->table->file->ht->db_type == DB_TYPE_PERFORMANCE_SCHEMA ||
+        table->table->file->ht->db_type == DB_TYPE_TEMPTABLE)
+      continue;
+    // Skip secondary engines like RAPID
+    if (!table->table->s->is_primary_engine()) continue;
+    if (is_temporary_table(table) &&
+        hton_is_secondary_engine(table->table->s->db_type())) {
+      /// If a temporary table exists on a secondary engine, it is guarantee
+      /// that the engine must support temporary tables.
+      assert(secondary_engine_supports_temporary_tables(
+          table->table->s->db_type()));
+      /// Note that temporary tables can only have a single engine. Both the
+      /// TABLE_SHARE::db_type() and TABLE_SHARE::secondary_engine will point to
+      /// that same engine.
+      continue;
+    }
+    handlerton *engine = table->table->file->ht;
+    std::string engine_name(ha_resolve_storage_engine_name(engine));
+    std::string database_name(table->db);
+    std::string table_name(table->table_name);
+    std::string prev_engine_name, prev_database_name, prev_table_name;
+    if (get_transaction()->tracker.check_engine(
+            engine_name, database_name, table_name, prev_engine_name,
+            prev_database_name, prev_table_name)) {
+      if (!slave_thread) {
+        // send a warning to the client
+        push_warning_printf(
+            this, Sql_condition::SL_WARNING,
+            ER_DEPRECATE_NON_COMPOSABLE_MULTIPLE_ENGINE,
+            ER_THD(this, ER_DEPRECATE_NON_COMPOSABLE_MULTIPLE_ENGINE),
+            engine_name.c_str(), prev_engine_name.c_str(), engine_name.c_str(),
+            database_name.c_str(), table_name.c_str(), prev_engine_name.c_str(),
+            prev_database_name.c_str(), prev_table_name.c_str());
+      }
+      // Logging the warning to the error log after a certain period of time
+      // to avoid polluting the error log
+      time_t now_time = time(nullptr);
+      if ((now_time - last_mixed_non_transactional_engine_warning) >=
+          mixed_non_transactional_engine_warning_period) {
+        // log the warning to the error log
+        LogErr(WARNING_LEVEL, ER_LOG_DEPRECATE_NON_COMPOSABLE_MULTIPLE_ENGINE,
+               engine_name.c_str(), prev_engine_name.c_str(),
+               engine_name.c_str(), database_name.c_str(), table_name.c_str(),
+               prev_engine_name.c_str(), prev_database_name.c_str(),
+               prev_table_name.c_str());
+        last_mixed_non_transactional_engine_warning = now_time;
+      }
+      get_transaction()->tracker.set_warning_already_emitted(true);
+    }
+  }
+}
+
 /**
   Decide on logging format to use for the statement and issue errors
   or warnings as needed.  The decision depends on the following
@@ -10064,6 +8749,8 @@ int THD::decide_logging_format(Table_ref *tables) {
 
   reset_binlog_local_stmt_filter();
 
+  // emit warning for non-composable engines if need
+  check_and_emit_warning_for_non_composable_engines(tables);
   /*
     We should not decide logging format if the binlog is closed or
     binlogging is off, or if the statement is filtered out from the
@@ -11715,18 +10402,6 @@ int THD::binlog_query(THD::enum_binlog_query_type qtype, const char *query_arg,
   }
   return 0;
 }
-
-namespace {
-void finish_transaction_in_engines(THD *thd, bool all, bool run_after_commit) {
-  if (thd->get_transaction()->m_flags.commit_low) {
-    if (trx_coordinator::commit_in_engines(thd, all, run_after_commit))
-      thd->commit_error = THD::CE_COMMIT_ERROR;
-  } else if (is_xa_rollback(thd)) {
-    if (trx_coordinator::rollback_in_engines(thd, all))
-      thd->commit_error = THD::CE_COMMIT_ERROR;
-  }
-}
-}  // namespace
 
 struct st_mysql_storage_engine binlog_storage_engine = {
     MYSQL_HANDLERTON_INTERFACE_VERSION};

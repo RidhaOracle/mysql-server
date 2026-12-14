@@ -33,8 +33,8 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "os0event.h"
 
-#include <errno.h>
-#include <time.h>
+#include <cerrno>
+#include <ctime>
 
 #include "ha_prototypes.h"
 #include "ut0mutex.h"
@@ -72,7 +72,7 @@ struct os_event {
   Destroys a condition variable */
   void destroy() UNIV_NOTHROW {
 #ifndef _WIN32
-    int ret = pthread_cond_destroy(&cond_var);
+    int const ret = pthread_cond_destroy(&cond_var);
     ut_a(ret == 0);
 #endif /* !_WIN32 */
 
@@ -92,20 +92,6 @@ struct os_event {
     mutex.exit();
   }
 
-  bool try_set() UNIV_NOTHROW {
-    if (mutex.try_lock()) {
-      if (!m_set) {
-        broadcast();
-      }
-
-      mutex.exit();
-
-      return (true);
-    }
-
-    return (false);
-  }
-
   int64_t reset() UNIV_NOTHROW {
     mutex.enter();
 
@@ -113,7 +99,7 @@ struct os_event {
       m_set = false;
     }
 
-    int64_t ret = signal_count;
+    int64_t const ret = signal_count;
 
     mutex.exit();
 
@@ -555,8 +541,6 @@ void os_event_set(os_event_t event) /*!< in/out: event to set */
   event->set();
 }
 
-bool os_event_try_set(os_event_t event) { return (event->try_set()); }
-
 /**
 Resets an event semaphore to the nonsignaled state. Waiting threads will
 stop to wait for the event.
@@ -611,7 +595,7 @@ bool os_event::global_initialized{false};
 std::atomic_size_t os_event::n_objects_alive{0};
 #endif /* UNIV_DEBUG */
 
-void os_event_global_init(void) {
+void os_event_global_init() {
   ut_ad(os_event::n_objects_alive.load() == 0);
 #ifndef _WIN32
   int ret = pthread_condattr_init(&os_event::cond_attr);
@@ -636,7 +620,7 @@ void os_event_global_init(void) {
   os_event::global_initialized = true;
 }
 
-void os_event_global_destroy(void) {
+void os_event_global_destroy() {
   ut_a(os_event::global_initialized);
   ut_ad(os_event::n_objects_alive.load() == 0);
 #ifndef _WIN32

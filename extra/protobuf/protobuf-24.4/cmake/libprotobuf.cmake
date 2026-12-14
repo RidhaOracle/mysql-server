@@ -66,11 +66,7 @@ IF(protobuf_BUILD_SHARED_LIBS)
   ENDIF()
 
   IF(WIN32)
-    ADD_CUSTOM_COMMAND(TARGET libprotobuf POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${CMAKE_BINARY_DIR}/library_output_directory/${CMAKE_CFG_INTDIR}/$<TARGET_FILE_NAME:libprotobuf>"
-      "${CMAKE_BINARY_DIR}/runtime_output_directory/${CMAKE_CFG_INTDIR}/$<TARGET_FILE_NAME:libprotobuf>"
-      )
+    COPY_TARGET_DLL_TO_RUNTIME(libprotobuf)
 
     SET_TARGET_PROPERTIES(libprotobuf PROPERTIES
       DEBUG_POSTFIX "-debug")
@@ -84,5 +80,20 @@ IF(protobuf_BUILD_SHARED_LIBS)
     ADD_INSTALL_RPATH(libprotobuf "\$ORIGIN")
   ENDIF()
   INSTALL_PRIVATE_LIBRARY(libprotobuf)
+
+  IF(WITH_ROUTER)
+    IF(APPLE OR WIN32)
+      INSTALL(TARGETS libprotobuf
+        DESTINATION "${ROUTER_INSTALL_PLUGINDIR}" COMPONENT Router
+        )
+    ELSEIF(UNIX)
+      INSTALL(TARGETS libprotobuf
+        LIBRARY
+        DESTINATION "${ROUTER_INSTALL_LIBDIR}"
+        COMPONENT Router
+        NAMELINK_SKIP
+        )
+    ENDIF()
+  ENDIF()
 
 ENDIF()

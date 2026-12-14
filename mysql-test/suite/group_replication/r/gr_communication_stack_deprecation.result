@@ -6,10 +6,12 @@ Note	####	Storing MySQL user name or password information in the connection meta
 
 ############################################################
 # 1. Set group_replication_communication_stack to MYSQL.
-#    No deprecation warning is thrown on the client session.
+#    A deprecation warning is thrown on the client session.
 [connection server1]
 include/save_sysvars.inc [ "GLOBAL.group_replication_communication_stack" ]
 SET @@GLOBAL.group_replication_communication_stack= "MYSQL";
+Warnings:
+Warning	1681	'group_replication_communication_stack' is deprecated and will be removed in a future release.
 
 ############################################################
 # 2. Set group_replication_communication_stack to XCOM.
@@ -17,7 +19,7 @@ SET @@GLOBAL.group_replication_communication_stack= "MYSQL";
 [connection server1]
 SET @@GLOBAL.group_replication_communication_stack= "XCOM";
 Warnings:
-Warning	1287	'group_replication_communication_stack=XCOM' is deprecated and will be removed in a future release. Please use group_replication_communication_stack=MYSQL instead
+Warning	1681	'group_replication_communication_stack' is deprecated and will be removed in a future release.
 
 ############################################################
 # 3. Start Group Replication from client session.

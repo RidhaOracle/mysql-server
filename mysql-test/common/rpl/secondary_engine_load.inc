@@ -11,6 +11,8 @@
 #                                                                   #
 #####################################################################
 
+--source include/elide_costs.inc
+
 --source include/rpl/init_source_replica.inc
 CALL mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* \\[Repl\\] Replica SQL for channel '':.*Error 'Unknown storage engine 'MOCK'' on query");
 CALL mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* \\[Repl\\] Replica SQL for channel '':.*Error 'Secondary engine operation failed. No secondary engine defined");
@@ -113,10 +115,16 @@ SHOW SESSION STATUS LIKE 'Secondary_engine_execution_count';
 # Create a table like t1.
 CREATE TABLE t2 LIKE t1;
 
-ANALYZE TABLE t1;
-EXPLAIN INSERT INTO t2 SELECT * FROM t1;
-EXPLAIN INSERT INTO t2 SELECT * FROM t1 UNION SELECT * FROM t1;
-EXPLAIN INSERT INTO t2 SELECT * FROM t1 UNION ALL SELECT * FROM t1;
+ANALYZE TABLE t1, t2;
+--replace_regex $elide_costs
+--skip_if_hypergraph # Different plan
+EXPLAIN FORMAT=TREE INSERT INTO t2 SELECT * FROM t1;
+--replace_regex $elide_costs
+--skip_if_hypergraph # Different plan
+EXPLAIN FORMAT=TREE INSERT INTO t2 SELECT * FROM t1 UNION SELECT * FROM t1;
+--replace_regex $elide_costs
+--skip_if_hypergraph # Different plan
+EXPLAIN FORMAT=TREE INSERT INTO t2 SELECT * FROM t1 UNION ALL SELECT * FROM t1;
 
 SHOW SESSION STATUS LIKE 'Secondary_engine_execution_count';
 CREATE TABLE t3 SELECT * from t1;
@@ -198,6 +206,7 @@ ALTER TABLE t2 SECONDARY_ENGINE=NULL;
 
 # Load the table on master.
 ALTER TABLE t2 SECONDARY_LOAD;
+--source include/rpl/save_server_position.inc
 
 --connection slave
 --echo [ Connection Slave ]
@@ -206,9 +215,7 @@ ALTER TABLE t2 SECONDARY_LOAD;
 ALTER TABLE t2 SECONDARY_ENGINE=MOCK;
 
 --source include/rpl/start_applier.inc
---let $slave_param= Replica_SQL_Running_State
---let $slave_param_value= Replica has read all relay log; waiting for more updates
---source include/rpl/wait_for_replica_status.inc
+--source include/rpl/sync_with_saved.inc
 
 # This should execute on MOCK engine.
 FLUSH STATUS;
@@ -283,6 +290,7 @@ UNINSTALL PLUGIN mock;
 # Check if table gets loaded on master even if there is no plugin installed on
 # slave.
 ALTER TABLE t1 SECONDARY_LOAD;
+--source include/rpl/save_server_position.inc
 
 --connection slave
 --echo [ Connection Slave ]
@@ -293,9 +301,7 @@ ALTER TABLE t1 SECONDARY_LOAD;
 
 --sleep 3
 --source include/rpl/start_applier.inc
---let $slave_param= Replica_SQL_Running_State
---let $slave_param_value= Replica has read all relay log; waiting for more updates
---source include/rpl/wait_for_replica_status.inc
+--source include/rpl/sync_with_saved.inc
 
 FLUSH STATUS;
 SELECT * FROM t1;

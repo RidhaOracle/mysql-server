@@ -343,7 +343,7 @@ class TestTlsKeyManager : public TlsKeyManager {
     if (trust) add_trusted_cert(trust);
     init(server_node_id, m_ndb->nc[server_node_id]);
     if (start && ctx()) {
-      Test::Service *service = new Test::Service(*this);
+      auto *service = new Test::Service(*this);
       require(m_server.setup(service, &m_addr));
       m_server_thd = m_server.startServer();
       printf("TestTlsKeyManager listening on port %d\n", m_addr.get_port());
@@ -388,7 +388,7 @@ class TestTlsKeyManager : public TlsKeyManager {
 };
 
 const NodeCertificate *get_self_signed(int id) {
-  NodeCertificate *nc = new NodeCertificate(Node::Type::Client, id);
+  auto *nc = new NodeCertificate(Node::Type::Client, id);
   nc->create_keys("P-256");
   int r1 = nc->self_sign();
   require(r1 == 0);
@@ -409,7 +409,7 @@ void test_connecting_unrelated(TestTlsKeyManager &t) {
   Test::CertAuthority other_ca("Other");
   other_ca.sign(other_ca);
 
-  NodeCertificate *nc = new NodeCertificate(Node::Type::Client, 14);
+  auto *nc = new NodeCertificate(Node::Type::Client, 14);
   nc->create_keys("P-256");
   nc->finalise(other_ca.cert(), other_ca.key());
   t.add_finalised_cert(14, nc);
@@ -784,13 +784,13 @@ void test_key_replace(Test::CertAuthority &ca) {
     TlsKeyManager km1;
     km1.init(154, ndb.nc[154]);
     bool r = km1.check_replace_date(.85F);
-    ok((r == true), "    Cert 154 should not be replaced");
+    ok(r, "    Cert 154 should not be replaced");
   }
   {
     TlsKeyManager km2;
     km2.init(155, ndb.nc[155]);
     bool r = km2.check_replace_date(.85F);
-    ok((r == false), "    Cert 155 should be replaced");
+    ok(!r, "    Cert 155 should be replaced");
   }
 }
 
@@ -851,8 +851,6 @@ int main(int argc, char **argv) {
   int r = opts.handle_options();
   if (r) return r;
 
-#if OPENSSL_VERSION_NUMBER >= NDB_TLS_MINIMUM_OPENSSL
-
   Test::CertAuthority ca;
   ca.sign(ca);  // self-signed
 
@@ -877,12 +875,6 @@ int main(int argc, char **argv) {
   test_key_replace(ca);
 
   test_trust_store(ca);
-
-#else
-
-  printf("Test disabled: OpenSSL version too old.\n");
-
-#endif
 
   ndb_end(0);
   return exit_status();

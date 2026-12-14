@@ -44,11 +44,21 @@ INSERT INTO t2 VALUES (1, REPEAT('x', 16), 1);
 COMMIT;
 # Kill the server
 # restart: --plugin-dir=PLUGIN_DIR_OPT --innodb_redo_log_encrypt=ON --innodb-disable-background-merge=ON
-SELECT COUNT(*) = 2 AS ibuf_counters_increased_during_recovery
+SELECT COUNT(*) = 2 AS ibuf_counters_unchanged_during_recovery
+FROM INFORMATION_SCHEMA.INNODB_METRICS
+WHERE NAME IN ('ibuf_merges_delete_mark', 'ibuf_merges_insert')
+AND COUNT = 0;
+ibuf_counters_unchanged_during_recovery
+1
+SELECT COUNT(*) FROM t2 FORCE INDEX (b)
+WHERE b = REPEAT('x', 16);
+COUNT(*)
+8192
+SELECT COUNT(*) = 2 AS ibuf_counters_increased_after_foreground_access
 FROM INFORMATION_SCHEMA.INNODB_METRICS
 WHERE NAME IN ('ibuf_merges_delete_mark', 'ibuf_merges_insert')
 AND COUNT > 0;
-ibuf_counters_increased_during_recovery
+ibuf_counters_increased_after_foreground_access
 1
 SELECT a, LEFT(b, 8) FROM t1;
 a	LEFT(b, 8)

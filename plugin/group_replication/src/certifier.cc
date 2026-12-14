@@ -33,6 +33,7 @@
 #include "mysql/gtid/tsid.h"
 #include "plugin/group_replication/include/certifier.h"
 #include "plugin/group_replication/include/observer_trans.h"
+#include "plugin/group_replication/include/opt_tracker.h"
 #include "plugin/group_replication/include/plugin.h"
 #include "plugin/group_replication/include/plugin_handlers/metrics_handler.h"
 #include "plugin/group_replication/include/plugin_messages/recovery_metadata_message_compressed_parts.h"
@@ -101,7 +102,9 @@ int Certifier_broadcast_thread::initialize() {
 
   while (broadcast_thd_state.is_alive_not_running()) {
     DBUG_PRINT("sleep", ("Waiting for certifier broadcast thread to start"));
-    mysql_cond_wait(&broadcast_run_cond, &broadcast_run_lock);
+    struct timespec abstime;
+    set_timespec(&abstime, 1);
+    mysql_cond_timedwait(&broadcast_run_cond, &broadcast_run_lock, &abstime);
   }
   mysql_mutex_unlock(&broadcast_run_lock);
 
@@ -129,7 +132,10 @@ void Certifier_broadcast_thread::terminate() {
 
     broadcast_thd->awake(THD::NOT_KILLED);
     mysql_mutex_unlock(&broadcast_thd->LOCK_thd_data);
-    mysql_cond_wait(&broadcast_run_cond, &broadcast_run_lock);
+
+    struct timespec abstime;
+    set_timespec(&abstime, 1);
+    mysql_cond_timedwait(&broadcast_run_cond, &broadcast_run_lock, &abstime);
   }
   mysql_mutex_unlock(&broadcast_run_lock);
 }
@@ -141,7 +147,7 @@ void Certifier_broadcast_thread::dispatcher() {
   THD *thd = new THD;
   my_thread_init();
   thd->set_new_thread_id();
-  thd->thread_stack = (char *)&thd;
+  thd->capture_stack_base(reinterpret_cast<const void *>(&thd));
   thd->store_globals();
   global_thd_manager_add_thd(thd);
   broadcast_thd = thd;
@@ -154,6 +160,13 @@ void Certifier_broadcast_thread::dispatcher() {
   LogPluginErr(SYSTEM_LEVEL, ER_GRP_RPL_CERT_BROADCAST_THREAD_STARTED);
 
   while (!aborted) {
+    // Increase Group Replication feature usage every 10 minutes.
+    if (broadcast_counter % 600 == 0 ||
+        DBUG_EVALUATE_IF("rpl_opt_tracker_small_tracking_period", true,
+                         false)) {
+      ++opt_option_tracker_usage_group_replication_plugin;
+    }
+
     // Broadcast Transaction identifiers every 30 seconds
     if (broadcast_counter % 30 == 0) {
       applier_module->get_pipeline_stats_member_collector()
@@ -759,7 +772,7 @@ namespace {
                            added to group_gtid_executed as part of initial
                            try(step 2).
 */
-[[NODISCARD]] Certification_result check_gtid_collision(
+[[nodiscard]] Certification_result check_gtid_collision(
     rpl_sidno gtid_group_sidno, rpl_sidno gtid_global_sidno, rpl_gno gno,
     Gtid_set &group_gtid_executed, const std::string &sid_str) {
   if (group_gtid_executed.contains_gtid(gtid_group_sidno, gno)) {
@@ -842,10 +855,10 @@ void Certifier::update_transaction_dependency_timestamps(
   }
 }
 
+#ifndef NDEBUG
 void debug_print_group_gtid_sets(const Gtid_set &group_gtid_executed,
                                  const Gtid_set &group_gtid_extracted,
                                  bool set_value) {
-#ifndef NDEBUG
   char *group_gtid_executed_string = nullptr;
   char *group_gtid_extracted_string = nullptr;
   group_gtid_executed.to_string(&group_gtid_executed_string, true);
@@ -857,8 +870,8 @@ void debug_print_group_gtid_sets(const Gtid_set &group_gtid_executed,
        set_value, group_gtid_executed_string, group_gtid_extracted_string));
   my_free(group_gtid_executed_string);
   my_free(group_gtid_extracted_string);
-#endif
 }
+#endif  // NDEBUG
 
 Certified_gtid Certifier::certify(Gtid_set *snapshot_version,
                                   std::list<const char *> *write_set,
@@ -922,8 +935,10 @@ Certified_gtid Certifier::certify(Gtid_set *snapshot_version,
       !group_gtid_extracted->is_subset_not_equals(group_gtid_executed)) {
     certifying_already_applied_transactions = false;
 
+#ifndef NDEBUG
     debug_print_group_gtid_sets(*group_gtid_executed, *group_gtid_extracted,
                                 false);
+#endif
   }
 
   mysql::utils::Return_status certification_state;
@@ -2088,8 +2103,10 @@ int Certifier::set_certification_info(
     certifying_already_applied_transactions = true;
     gtid_generator.recompute(*get_group_gtid_set());
 
+#ifndef NDEBUG
     debug_print_group_gtid_sets(*group_gtid_executed, *group_gtid_extracted,
                                 true);
+#endif
   }
 
   return 0;

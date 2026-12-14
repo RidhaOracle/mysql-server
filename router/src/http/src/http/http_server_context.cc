@@ -37,14 +37,17 @@ HttpServerContext::HttpServerContext(
     const uint16_t port, uint64_t max_http_connections,
     uint64_t max_request_body_size, uint64_t max_response_body_size)
     : context_{context},
-      tls_context_{std::move(tls_context)},
       host_(host),
       port_(port),
       ssl_{true},
-      http_{&tls_context_,           io_threads,
-            ssl_ ? nullptr : &bind_, ssl_ ? &bind_ : nullptr,
-            max_http_connections,    max_request_body_size,
-            max_response_body_size,  context_} {}
+      http_{std::make_shared<TlsServerContext>(std::move(tls_context)),
+            io_threads,
+            ssl_ ? nullptr : &bind_,
+            ssl_ ? &bind_ : nullptr,
+            max_http_connections,
+            max_request_body_size,
+            max_response_body_size,
+            context_} {}
 
 HttpServerContext::HttpServerContext(
     net::io_context *context, IoThreads *io_threads, const std::string &host,
@@ -53,14 +56,18 @@ HttpServerContext::HttpServerContext(
     : context_{context},
       host_(host),
       port_(port),
-      http_{&tls_context_,           io_threads,
-            ssl_ ? nullptr : &bind_, ssl_ ? &bind_ : nullptr,
-            max_http_connections,    max_request_body_size,
-            max_response_body_size,  context_} {}
+      http_{std::shared_ptr<TlsServerContext>{},
+            io_threads,
+            ssl_ ? nullptr : &bind_,
+            ssl_ ? &bind_ : nullptr,
+            max_http_connections,
+            max_request_body_size,
+            max_response_body_size,
+            context_} {}
 
 void HttpServerContext::start() {
   http_.set_allowed_methods({0xFFFFFFFF});
-  http_.set_request_handler(&request_handler_);
+  http_.set_request_handler(&request_router_);
   http_.start();
 }
 
@@ -68,26 +75,30 @@ void HttpServerContext::stop() { http_.stop(); }
 
 void HttpServerContext::join_all() {}
 
-void HttpServerContext::add_route(
-    const std::string &url_regex,
+void HttpServerContext::replace_tls_context(TlsServerContext &&tls_context) {
+  http_.replace_tls_context(
+      std::make_shared<TlsServerContext>(std::move(tls_context)));
+}
+
+void HttpServerContext::add_regex_route(
+    const std::string &url_host, const std::string &url_regex,
     std::unique_ptr<http::base::RequestHandler> cb) {
   if (url_regex.empty()) {
-    request_handler_.set_default_route(std::move(cb));
+    request_router_.set_default_route(std::move(cb));
   } else {
-    request_handler_.append(url_regex, std::move(cb));
+    request_router_.register_regex_handler(url_host, url_regex, std::move(cb));
   }
 }
 
-void HttpServerContext::remove_route(const std::string &url_regex) {
-  if (url_regex.empty()) {
-    request_handler_.clear_default_route();
-  } else {
-    request_handler_.remove(url_regex);
-  }
+void HttpServerContext::add_direct_match_route(
+    const std::string &url_host, const ::http::base::UriPathMatcher &url_path,
+    std::unique_ptr<http::base::RequestHandler> cb) {
+  request_router_.register_direct_match_handler(url_host, url_path,
+                                                std::move(cb));
 }
 
 void HttpServerContext::remove_route(const void *handler_id) {
-  request_handler_.remove(handler_id);
+  request_router_.unregister_handler(handler_id);
 }
 
 bool HttpServerContext::is_ssl_configured() { return ssl_; }
@@ -122,7 +133,7 @@ uint64_t HttpServerContext::get_effective_max_response_body_size() const {
 void HttpServerContext::clear_overrides() { http_.clear_overrides(); }
 
 HttpRequestRouter &HttpServerContext::request_router() {
-  return request_handler_;
+  return request_router_;
 }
 
 }  // namespace http

@@ -25,6 +25,8 @@ EXPLAIN
     -> Sort: r.a, limit input to 2 row(s) per chunk  (rows=4)
         -> Table scan on r  (rows=4)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` order by `test`.`r`.`a` limit 2
 PREPARE q FROM "(SELECT * FROM r ORDER BY a LIMIT 2) LIMIT 4";
 EXECUTE q;
 a
@@ -44,6 +46,8 @@ EXPLAIN
 -> Limit: 1 row(s)  (rows=1)
     -> Rows fetched before execution  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select 1 AS `1` limit 1
 # New behavior, std compliant, effective limit is 1
 ((SELECT 1 LIMIT 1) LIMIT 2) LIMIT 3;
 1
@@ -53,6 +57,8 @@ EXPLAIN
 -> Limit: 1 row(s)  (rows=1)
     -> Rows fetched before execution  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select 1 AS `1` limit 1
 # From here on, we have mostly [NEW] tricks, stuff that was not
 # allowed prior to this WL, but also some WL coverage of old
 # behavior, not marked [NEW].
@@ -77,6 +83,8 @@ EXPLAIN
                 -> Limit: 1 row(s)  (rows=1)
                     -> Rows fetched before execution  (rows=1)
 
+Warnings:
+Note	1003	(/* select#1 */ select 1 AS `1` limit 1) union all (/* select#2 */ select 1 AS `1` limit 1) order by `1` limit 3
 PREPARE p FROM '(SELECT * FROM t LIMIT 3) LIMIT ?';
 SET @a = '2';
 EXECUTE p USING @a;
@@ -97,6 +105,9 @@ DROP PREPARE p;
 #
 CREATE TABLE t1(a INT);
 INSERT INTO t1 VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11);
+ANALYZE TABLE t1;
+Table	Op	Msg_type	Msg_text
+test.t1	analyze	status	OK
 ((SELECT a AS c FROM t1 LIMIT 10) LIMIT 6) ORDER BY c+1 LIMIT 5;
 c
 1
@@ -113,6 +124,8 @@ EXPLAIN
                 -> Limit: 6 row(s)  (rows=6)
                     -> Table scan on t1  (rows=11)
 
+Warnings:
+Note	1003	(/* select#1 */ select `test`.`t1`.`a` AS `c` from `test`.`t1` limit 6) order by (`c` + 1) limit 5
 DROP TABLE t1;
 #
 # The outer block is not collapsed, so binding of 'a' fails
@@ -138,6 +151,8 @@ EXPLAIN
             -> Limit: 3 row(s)  (rows=3)
                 -> Rows fetched before execution  (rows=5)
 
+Warnings:
+Note	1003	(values row(1,1),row(2,2),row(3,3),row(4,4),row(5,5)) order by `column_0`,`column_1`
 ( ( VALUES ROW(1,1), ROW(2,2), ROW(3,3), ROW(4,4), ROW(5,5)
 ORDER BY column_0 LIMIT 4)
 LIMIT 3)
@@ -162,6 +177,7 @@ Note	1276	Field or reference 'column_0' of SELECT #6 was resolved in SELECT #1
 Note	1249	Select 6 was reduced during optimization
 Note	1276	Field or reference 'column_1' of SELECT #5 was resolved in SELECT #1
 Note	1249	Select 5 was reduced during optimization
+Note	1003	(values row(1,1),row(2,2),row(3,3),row(4,4),row(5,5)) order by `column_0`,`column_1` limit 2
 ( ( (VALUES ROW(1,1), ROW(2,2), ROW(3,3), ROW(4,4), ROW(-1,-1))
 ORDER BY column_0 LIMIT 4)
 LIMIT 3)
@@ -181,6 +197,8 @@ EXPLAIN
             -> Limit: 3 row(s)  (rows=3)
                 -> Rows fetched before execution  (rows=5)
 
+Warnings:
+Note	1003	(values row(1,1),row(2,2),row(3,3),row(4,4),row(-(1),-(1))) order by `column_0`
 (SELECT * FROM r ORDER BY a LIMIT 5) ORDER BY -a LIMIT 4;
 a
 2
@@ -197,6 +215,8 @@ EXPLAIN
                     -> Sort: r.a, limit input to 5 row(s) per chunk  (rows=4)
                         -> Table scan on r  (rows=4)
 
+Warnings:
+Note	1003	(/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` order by `test`.`r`.`a` limit 5) order by -(`a`) limit 4
 EXPLAIN (SELECT * FROM r ORDER BY a LIMIT 5) ORDER BY -a LIMIT 4;
 id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
 1	PRIMARY	r	NULL	ALL	NULL	NULL	NULL	NULL	4	100.00	Using filesort
@@ -239,6 +259,8 @@ EXPLAIN
                                     -> Sort: r.a, limit input to 5 row(s) per chunk  (rows=4)
                                         -> Table scan on r  (rows=4)
 
+Warnings:
+Note	1003	((/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` order by `test`.`r`.`a` limit 5) order by -(`a`) limit 4) order by `a` limit 3
 PREPARE q FROM "((SELECT * FROM r ORDER BY a LIMIT 5) ORDER BY -a LIMIT 4)
 ORDER BY a LIMIT 3";
 EXECUTE q;
@@ -284,6 +306,8 @@ EXPLAIN
                                                     -> Sort: r.a, limit input to 5 row(s) per chunk  (rows=4)
                                                         -> Table scan on r  (rows=4)
 
+Warnings:
+Note	1003	(((/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` order by `test`.`r`.`a` limit 5) order by -(`a`) limit 4) order by `a` limit 3) order by -(`a`) limit 2
 PREPARE q FROM "( ((SELECT * FROM r ORDER BY a LIMIT 5) ORDER BY -a LIMIT 4)
 ORDER BY a LIMIT 3)
 ORDER BY -a LIMIT 2";
@@ -323,6 +347,8 @@ EXPLAIN
                                                     -> Sort: r.a, limit input to 5 row(s) per chunk  (rows=4)
                                                         -> Table scan on r  (rows=4)
 
+Warnings:
+Note	1003	(((/* select#1 */ select `test`.`r`.`a` AS `c` from `test`.`r` order by `test`.`r`.`a` limit 5) order by -(`c`) limit 4) order by `c` limit 3) order by -(`c`) limit 2
 PREPARE q FROM "( ( (SELECT a AS c FROM r ORDER BY a LIMIT 5) ORDER BY -c LIMIT 4)
 ORDER BY c LIMIT 3)
 ORDER BY -c LIMIT 2";
@@ -405,6 +431,8 @@ EXPLAIN
                             -> Table scan on r  (rows=4)
                             -> Table scan on s  (rows=5)
 
+Warnings:
+Note	1003	(/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` union all /* select#2 */ select `test`.`s`.`a` AS `a` from `test`.`s` order by `a` limit 10) union all (/* select#3 */ select `test`.`r`.`a` AS `a` from `test`.`r` union all /* select#4 */ select `test`.`s`.`a` AS `a` from `test`.`s` order by `a` limit 5) limit 7
 # [NEW]
 # Two union materialized tmp tables, 2nd w/dedup, 1st is
 # sorted, limited and both streamed for UNION ALL
@@ -439,6 +467,8 @@ EXPLAIN
                     -> Table scan on r  (rows=4)
                     -> Table scan on s  (rows=5)
 
+Warnings:
+Note	1003	(/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` union all /* select#2 */ select `test`.`s`.`a` AS `a` from `test`.`s` order by `a` limit 10) union all (/* select#3 */ select `test`.`r`.`a` AS `a` from `test`.`r` union /* select#4 */ select `test`.`s`.`a` AS `a` from `test`.`s`) limit 7
 #
 # Bug in contexualize: missing add of unary node
 #
@@ -459,6 +489,8 @@ EXPLAIN
         -> Stream results  (rows=5)
             -> Table scan on t  (rows=5)
 
+Warnings:
+Note	1003	(/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` union /* select#2 */ select `test`.`s`.`a` AS `a` from `test`.`s`) union all /* select#3 */ select `test`.`t`.`a` AS `a` from `test`.`t` limit 3
 #
 # Check maximum depth 63
 #
@@ -849,6 +881,8 @@ EXPLAIN
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     -> Sort: r.a, limit input to 1 row(s) per chunk  (rows=4)
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         -> Table scan on r  (rows=4)
 
+Warnings:
+Note	1003	(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((/* select#1 */ select `test`.`r`.`a` AS `a` from `test`.`r` order by `test`.`r`.`a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1) order by `a` limit 1
 (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((SELECT * FROM r ORDER BY a LIMIT 1)
 ORDER BY a LIMIT 1)
 ORDER BY a LIMIT 1)
@@ -923,6 +957,9 @@ DROP TABLE r, s, t;
 #
 CREATE TABLE t(a INT);
 INSERT INTO t VALUES (1), (2);
+ANALYZE TABLE t;
+Table	Op	Msg_type	Msg_text
+test.t	analyze	status	OK
 WITH RECURSIVE cte (n) AS
 (  (SELECT a FROM t UNION DISTINCT SELECT a FROM t LIMIT 1)
 UNION ALL
@@ -953,6 +990,8 @@ EXPLAIN
             -> Filter: (cte.n < 5)  (rows=1.33)
                 -> Scan new records on cte  (rows=4)
 
+Warnings:
+Note	1003	with recursive `cte` (`n`) as ((/* select#2 */ select `test`.`t`.`a` AS `a` from `test`.`t` union /* select#3 */ select `test`.`t`.`a` AS `a` from `test`.`t` limit 1) union all /* select#4 */ select (`cte`.`n` + 1) AS `n + 1` from `cte` where (`cte`.`n` < 5)) /* select#1 */ select `cte`.`n` AS `n` from `cte`
 WITH RECURSIVE cte (n) AS
 (  (SELECT a FROM t UNION DISTINCT SELECT a FROM t LIMIT 2)
 UNION ALL
@@ -987,6 +1026,8 @@ EXPLAIN
             -> Filter: (cte.n < 5)  (rows=1.33)
                 -> Scan new records on cte  (rows=4)
 
+Warnings:
+Note	1003	with recursive `cte` (`n`) as ((/* select#2 */ select `test`.`t`.`a` AS `a` from `test`.`t` union /* select#3 */ select `test`.`t`.`a` AS `a` from `test`.`t` limit 2) union all /* select#4 */ select (`cte`.`n` + 1) AS `n + 1` from `cte` where (`cte`.`n` < 5)) /* select#1 */ select `cte`.`n` AS `n` from `cte`
 WITH RECURSIVE cte (n) AS
 (  (SELECT a FROM t UNION SELECT a FROM t LIMIT 2)
 UNION ALL
@@ -1020,6 +1061,8 @@ EXPLAIN
             -> Filter: (cte.n < 5)  (rows=1.33)
                 -> Scan new records on cte  (rows=4)
 
+Warnings:
+Note	1003	with recursive `cte` (`n`) as ((/* select#2 */ select `test`.`t`.`a` AS `a` from `test`.`t` union /* select#3 */ select `test`.`t`.`a` AS `a` from `test`.`t` limit 2) union all /* select#4 */ select (`cte`.`n` + 1) AS `n + 1` from `cte` where (`cte`.`n` < 5) limit 7) /* select#1 */ select `cte`.`n` AS `n` from `cte`
 DROP TABLE t;
 WL bug in contexualize: pop stack on PT_subquery
 added for coverage
@@ -1114,3 +1157,65 @@ SHOW COLUMNS FROM t4;
 Field	Type	Null	Key	Default	Extra
 sdate	date	YES		NULL	
 DROP TABLE t1, t2, t3, t4;
+#
+# Bug#35058815 MySQL: Allowing unknown columns in ORDER BY clause
+#              attached to QT_UNARY present as QT_UNION child
+#
+CREATE TABLE t_i1(i1 int);
+CREATE TABLE t_i2(i2 int);
+CREATE TABLE t_d(d DOUBLE);
+INSERT INTO t_i1 VALUES (1), (3), (5), (7), (9);
+INSERT INTO t_i2 VALUES (0), (2), (4), (6), (8);
+INSERT INTO t_d VALUES (0.1), (2.1), (4.1), (6.1), (8.1);
+ANALYZE TABLE t_i1, t_i2, t_d;
+Table	Op	Msg_type	Msg_text
+test.t_i1	analyze	status	OK
+test.t_i2	analyze	status	OK
+test.t_d	analyze	status	OK
+((SELECT i1 FROM t_i1 ORDER BY i1 DESC LIMIT 4) ORDER BY i1 ASC LIMIT 2)
+UNION DISTINCT
+((SELECT i2 FROM t_i2 ORDER BY i2 DESC LIMIT 4) ORDER BY i1 ASC LIMIT 2)
+ORDER BY i1;
+ERROR 42S22: Unknown column 'i1' in 'order clause'
+((SELECT i1 FROM t_i1 ORDER BY i1 DESC LIMIT 4) ORDER BY i1 ASC LIMIT 2)
+UNION DISTINCT
+((SELECT i2 FROM t_i2 ORDER BY i2 DESC LIMIT 4) ORDER BY i2 ASC LIMIT 2)
+ORDER BY i1;
+i1
+2
+3
+4
+5
+((SELECT i1 FROM t_i1 ORDER BY i1 DESC LIMIT 4) ORDER BY i1 ASC LIMIT 2)
+UNION DISTINCT
+((SELECT i2 AS foo FROM t_i2 ORDER BY i2 DESC LIMIT 4) ORDER BY i2 ASC LIMIT 2)
+ORDER BY i1;
+ERROR 42S22: Unknown column 'i2' in 'order clause'
+((SELECT i1 FROM t_i1 ORDER BY i1 DESC LIMIT 4) ORDER BY i1 ASC LIMIT 2)
+UNION DISTINCT
+((SELECT i2 AS foo FROM t_i2 ORDER BY i2 DESC LIMIT 4) ORDER BY foo ASC LIMIT 2)
+ORDER BY i1;
+i1
+2
+3
+4
+5
+((SELECT i1 FROM t_i1 ORDER BY i1 DESC LIMIT 4) ORDER BY i1 ASC LIMIT 2)
+UNION DISTINCT
+((SELECT d FROM t_d ORDER BY d DESC LIMIT 4) ORDER BY d ASC LIMIT 2)
+ORDER BY i1;
+i1
+2.1
+3
+4.1
+5
+((SELECT d FROM t_d ORDER BY d DESC LIMIT 4) ORDER BY d ASC LIMIT 2)
+UNION DISTINCT
+((SELECT i1 FROM t_i1 ORDER BY i1 DESC LIMIT 4) ORDER BY i1 ASC LIMIT 2)
+ORDER BY d;
+d
+2.1
+3
+4.1
+5
+DROP TABLE t_i1, t_i2, t_d;

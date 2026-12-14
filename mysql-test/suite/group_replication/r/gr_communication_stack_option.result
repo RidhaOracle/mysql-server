@@ -1,9 +1,11 @@
 SET @group_replication_communication_stack_saved= @@GLOBAL.group_replication_communication_stack;
 SET @@GLOBAL.group_replication_communication_stack= 1;
+Warnings:
+Warning	1681	'group_replication_communication_stack' is deprecated and will be removed in a future release.
 include/assert.inc [Numeric value 1 sets group_replication_communication_stack to MySQL]
 SET @@GLOBAL.group_replication_communication_stack= 0;
 Warnings:
-Warning	1287	'group_replication_communication_stack=XCOM' is deprecated and will be removed in a future release. Please use group_replication_communication_stack=MYSQL instead
+Warning	1681	'group_replication_communication_stack' is deprecated and will be removed in a future release.
 include/assert.inc [Numeric value 0 sets group_replication_communication_stack to XCom]
 SET @@GLOBAL.group_replication_communication_stack= NULL;
 ERROR 42000: Variable 'group_replication_communication_stack' can't be set to the value of 'NULL'

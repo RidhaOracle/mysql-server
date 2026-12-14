@@ -61,7 +61,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "pars0pars.h"
 #include "pars0sym.h"
 #include "que0que.h"
-#include "read0read.h"
+#include "read0mvcc_interface.h"
 #include "record_buffer.h"
 #include "rem0cmp.h"
 #include "row0mysql.h"
@@ -687,22 +687,28 @@ static inline void sel_enqueue_prefetched_row(
 }
 
 /** Builds a previous version of a clustered index record for a consistent read
- @return DB_SUCCESS or error code */
+@param[in]     read_view
+                   read view
+@param[in]     index
+                   plan node for table
+@param[in]     rec
+                   record in a clustered index
+@param[in,out] offsets
+                   offsets returned by rec_get_offsets(rec, plan->index)
+@param[in,out] offset_heap
+                   memory heap from which the offsets are allocated
+@param[out]    old_vers_heap
+                   old version heap to use
+@param[out]    old_vers
+                   old version, or NULL if the record does not exist in the
+                   view: i.e., it was freshly inserted afterwards
+@param[in]     mtr
+                   an mtr
+@return DB_SUCCESS or error code */
 [[nodiscard]] static dberr_t row_sel_build_prev_vers(
-    ReadView *read_view,        /*!< in: read view */
-    dict_index_t *index,        /*!< in: plan node for table */
-    rec_t *rec,                 /*!< in: record in a clustered index */
-    ulint **offsets,            /*!< in/out: offsets returned by
-                                rec_get_offsets(rec, plan->index) */
-    mem_heap_t **offset_heap,   /*!< in/out: memory heap from which
-                                the offsets are allocated */
-    mem_heap_t **old_vers_heap, /*!< out: old version heap to use */
-    rec_t **old_vers,           /*!< out: old version, or NULL if the
-                                record does not exist in the view:
-                                i.e., it was freshly inserted
-                                afterwards */
-    mtr_t *mtr)                 /*!< in: mtr */
-{
+    Read_view_interface *read_view, dict_index_t *index, rec_t *rec,
+    ulint **offsets, mem_heap_t **offset_heap, mem_heap_t **old_vers_heap,
+    rec_t **old_vers, mtr_t *mtr) {
   dberr_t err;
 
   if (*old_vers_heap) {
@@ -2130,7 +2136,7 @@ que_thr_t *row_sel_step(que_thr_t *thr) /*!< in: query thread */
     /* It may be that the current session has not yet started
     its transaction, or it has been committed: */
 
-    trx_start_if_not_started_xa(thr_get_trx(thr), false, UT_LOCATION_HERE);
+    trx_start_if_not_started(thr_get_trx(thr), false, UT_LOCATION_HERE);
 
     plan_reset_cursor(sel_node_get_nth_plan(node, 0));
 
@@ -2810,6 +2816,18 @@ void row_sel_field_store_in_mysql_format_func(
       const byte *field_ref =
           field_data + local_len - BTR_EXTERN_FIELD_REF_SIZE;
 
+      /* TODO: The latest version of lob is available in lob_version.  The
+      version of the lob needed is available in field_ref. We need to
+      reconstruct the version of the lob needed from the latest lob.  For this
+      to be correctly done, we not only need the update vector from the undo
+      logs, but also the update vector in the lob itself (move from version 2
+      to version 1, for example).
+
+      Currently we only have the update vector from undo logs. Until we
+      implement the feature to obtain update vector from lob (the partial
+      update), we have to restrict the small partial update to version 1 of
+      the lob. This will avoid interaction between small partial updates and
+      the partial updates. */
       lob::ref_t ref(const_cast<byte *>(field_ref));
       lob_undo->apply(clust_index, field_no, const_cast<byte *>(data), len,
                       lob_version, ref.page_no());
@@ -3065,10 +3083,10 @@ bool row_sel_store_mysql_rec(byte *mysql_rec, row_prebuilt_t *prebuilt,
 @param[in,out]  lob_undo        Undo information for BLOBs.
 @return DB_SUCCESS or error code */
 [[nodiscard]] static dberr_t row_sel_build_prev_vers_for_mysql(
-    ReadView *read_view, dict_index_t *clust_index, row_prebuilt_t *prebuilt,
-    const rec_t *rec, ulint **offsets, mem_heap_t **offset_heap,
-    rec_t **old_vers, const dtuple_t **vrow, mtr_t *mtr,
-    lob::undo_vers_t *lob_undo) {
+    Read_view_interface *read_view, dict_index_t *clust_index,
+    row_prebuilt_t *prebuilt, const rec_t *rec, ulint **offsets,
+    mem_heap_t **offset_heap, rec_t **old_vers, const dtuple_t **vrow,
+    mtr_t *mtr, lob::undo_vers_t *lob_undo) {
   DBUG_TRACE;
 
   dberr_t err;
@@ -4342,9 +4360,8 @@ static row_to_range_relation_t row_compare_row_to_range(
   In particular we only handle cases where we iterate the index in its
   natural order. */
   if (index == clust_index && (mode == PAGE_CUR_GE || mode == PAGE_CUR_G) &&
-      (direction == 0 || direction == ROW_SEL_NEXT) &&
-      prebuilt->is_reading_range()) {
-    ut_ad(moves_up);
+      (direction == 0 || direction == ROW_SEL_NEXT)) {
+    ut_a(moves_up);
     const auto stop_len = dtuple_get_n_fields_cmp(prebuilt->m_stop_tuple);
     if (0 < stop_len) {
       const auto index_len = dict_index_get_n_unique(index);
@@ -4441,7 +4458,6 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
 #endif /* UNIV_DEBUG */
   const rec_t *rec = nullptr;
   byte *end_range_cache = nullptr;
-  const dtuple_t *prev_vrow = nullptr;
   const dtuple_t *vrow = nullptr;
   const rec_t *result_rec = nullptr;
   const rec_t *clust_rec;
@@ -4468,7 +4484,6 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
   bool table_lock_waited = false;
   byte *next_buf = nullptr;
   bool spatial_search = false;
-  ulint end_loop = 0;
 
   rec_offs_init(offsets_);
 
@@ -4655,7 +4670,7 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
     if (trx->mysql_n_tables_locked == 0 && !prebuilt->ins_sel_stmt &&
         prebuilt->select_lock_type == LOCK_NONE &&
         trx->isolation_level > TRX_ISO_READ_UNCOMMITTED &&
-        MVCC::is_view_active(trx->read_view)) {
+        trx_sys->mvcc->is_view_open(trx->read_view)) {
       /* This is a SELECT query done as a consistent read,
       and the read view has already been allocated:
       let us try a search shortcut through the hash
@@ -4769,7 +4784,7 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
         trx->state.load(std::memory_order_relaxed) == TRX_STATE_ACTIVE);
 
   ut_ad(prebuilt->sql_stat_start || prebuilt->select_lock_type != LOCK_NONE ||
-        MVCC::is_view_active(trx->read_view) || srv_read_only_mode);
+        trx_sys->mvcc->is_view_open(trx->read_view) || srv_read_only_mode);
 
   trx_start_if_not_started(trx, false, UT_LOCATION_HERE);
 
@@ -4812,7 +4827,7 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
   if (!prebuilt->sql_stat_start) {
     /* No need to set an intention lock or assign a read view */
 
-    if (!MVCC::is_view_active(trx->read_view) && !srv_read_only_mode &&
+    if (!trx_sys->mvcc->is_view_open(trx->read_view) && !srv_read_only_mode &&
         prebuilt->select_lock_type == LOCK_NONE) {
       ib::error(ER_IB_MSG_1031) << "MySQL is trying to perform a"
                                    " consistent read but the read view is not"
@@ -4827,6 +4842,7 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
 
     if (!srv_read_only_mode) {
       trx_assign_read_view(trx);
+      DEBUG_SYNC_C("after_mvcc_assign_read_view");
     }
 
     prebuilt->sql_stat_start = false;
@@ -4965,10 +4981,7 @@ rec_loop:
   }
 
   if (page_rec_is_supremum(rec)) {
-    DBUG_EXECUTE_IF(
-        "compare_end_range", if (end_loop < 100) { end_loop = 100; });
-
-    /** Compare the last record of the page with end range
+    /* Compare the last record of the page with end range
     passed to InnoDB when there is no ICP and number of
     loops in row_search_mvcc for rows found but not
     reporting due to search views etc.
@@ -4978,35 +4991,41 @@ rec_loop:
     column type (array of values).  */
     if (prev_rec != nullptr && !prebuilt->innodb_api &&
         prebuilt->m_mysql_handler->end_range != nullptr &&
-        prebuilt->idx_cond == false && end_loop >= 100 &&
+        prebuilt->idx_cond == false &&
         !(clust_templ_for_sec && index->is_multi_value())) {
-      dict_index_t *key_index = prebuilt->index;
-
-      if (end_range_cache == nullptr) {
-        end_range_cache = static_cast<byte *>(ut::malloc_withkey(
-            UT_NEW_THIS_FILE_PSI_KEY, prebuilt->mysql_row_len));
-      }
-
-      if (clust_templ_for_sec) {
-        /** Secondary index record but the template
-        based on PK. */
-        key_index = clust_index;
-      }
-
-      /** Create offsets based on prebuilt index. */
+      /* Create offsets based on prebuilt index. */
       offsets = rec_get_offsets(prev_rec, prebuilt->index, offsets,
                                 ULINT_UNDEFINED, UT_LOCATION_HERE, &heap);
 
-      if (row_sel_store_mysql_rec(end_range_cache, prebuilt, prev_rec,
-                                  prev_vrow, clust_templ_for_sec, key_index,
-                                  prebuilt->index, offsets, clust_templ_for_sec,
-                                  prebuilt->get_lob_undo(),
-                                  prebuilt->blob_heap)) {
-        if (row_search_end_range_check(end_range_cache, prev_rec, prebuilt,
-                                       clust_templ_for_sec, offsets,
-                                       record_buffer)) {
-          /** In case of prebuilt->fetch,
-          set the error in prebuilt->end_range. */
+      ut_a(prebuilt->m_stop_tuple);
+
+      const auto stop_len = dtuple_get_n_fields_cmp(prebuilt->m_stop_tuple);
+
+      /* If we have prebuilt->m_mysql_handler->end_range we should also
+      have a (populated) stop tuple. */
+      ut_ad_ne(stop_len, 0);
+
+      if (stop_len > 0) {
+        const auto index_len = dict_index_get_n_unique(index);
+        ut_a_le(stop_len, index_len);
+
+        /* we can only reach supremum after having scanned another record
+          (prev_rec != nullptr) if we are "moving up". The end range check
+          optimization does not apply to reverse scans. */
+        ut_ad(moves_up);
+        const auto cmp =
+            cmp_dtuple_rec(prebuilt->m_stop_tuple, prev_rec, index, offsets);
+
+        if (cmp < 0 ||
+            (cmp == 0 && prebuilt->m_mysql_handler->end_range->flag ==
+                             HA_READ_BEFORE_KEY)) {
+          /* Set flag to remeber that the scan reached end of range, so that,
+          on subsequent calls to row_search_mvcc(), prebuilt->fetch_cache is
+          not filled and DB_RECORD_NOT_FOUND is returned when
+          prebuilt->n_fetch_cached is 0, rather than refilling it.
+          In case next_buf == nullptr, DB_RECORD_NOT_FOUND is returned
+          immediately, otherwise DB_SUCCESS is returned with data row stored
+          in next_buf. */
           if (next_buf != nullptr) {
             prebuilt->m_end_range = true;
           }
@@ -5015,7 +5034,6 @@ rec_loop:
           goto normal_return;
         }
       }
-      DEBUG_SYNC_C("allow_insert");
     }
 
     if (set_also_gap_locks && !trx->skip_gap_locks() &&
@@ -5040,7 +5058,6 @@ rec_loop:
         default:
           goto lock_wait_or_error;
       }
-      DEBUG_SYNC_C("allow_insert");
     }
 
     /* A page supremum record cannot be in the result set: skip
@@ -5780,19 +5797,6 @@ idx_cond_failed:
   goto normal_return;
 
 next_rec:
-
-  if (end_loop >= 99 && need_vrow && vrow == nullptr && prev_rec != nullptr) {
-    if (!heap) {
-      heap = mem_heap_create(100, UT_LOCATION_HERE);
-    }
-
-    prev_vrow = nullptr;
-    row_sel_fill_vrow(prev_rec, index, &prev_vrow, heap);
-  } else {
-    prev_vrow = vrow;
-  }
-
-  end_loop++;
 
   /* Reset the old and new "did semi-consistent read" flags. */
   if (UNIV_UNLIKELY(prebuilt->row_read_type == ROW_READ_DID_SEMI_CONSISTENT)) {

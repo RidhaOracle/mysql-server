@@ -87,9 +87,9 @@ stdx::expected<void, std::error_code> IoComponent::init(
       std::make_unique<net::impl::socket::SocketService>(),
       IoBackend::backend(backend_name));
   try {
-    routing_acceptor_io_thread_ =
-        std::make_unique<IoThread>(0, std::bitset<ThreadAffinity::max_cpus>{},
-                                   backend_name, "io-route-accept");
+    routing_acceptor_io_thread_ = std::make_unique<IoThread>(
+        0, std::bitset<ThreadAffinity::max_cpus>{}, backend_name,
+        thread_lifecycle_, "io-route-accept");
 
     auto open_res = routing_acceptor_io_thread_->context().open_res();
     if (!open_res) {
@@ -116,7 +116,9 @@ stdx::expected<void, std::error_code> IoComponent::init(
       }
     }
     try {
-      io_threads_.emplace_back(ndx, cpu_affinity, backend_name);
+      io_threads_.emplace_back(ndx, cpu_affinity, backend_name,
+                               thread_lifecycle_);
+      io_threads_.back().wait_until_started();
 
       // check if the io-thread is actually started.
       auto open_res = io_threads_.back().context().open_res();
@@ -130,6 +132,9 @@ stdx::expected<void, std::error_code> IoComponent::init(
       // reset the component
       reset();
       return stdx::unexpected(e.code());
+    } catch (...) {
+      reset();
+      throw;
     }
   }
 

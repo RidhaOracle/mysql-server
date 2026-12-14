@@ -72,6 +72,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "sql/table.h"
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <memory> /* std::unique_ptr */
 #include <set>
@@ -317,11 +318,6 @@ parent table will fail, and user has to drop excessive foreign constraint
 before proceeds. */
 constexpr uint32_t FK_MAX_CASCADE_DEL = 15;
 
-/** Maximum number of rows version allowed when columns are added/dropped
-INSTANTly. After this limit is reached, any attempt to do ADD/DROP INSTANT
-column will result in error. */
-const uint8_t MAX_ROW_VERSION = 64;
-
 /** Adds a virtual column definition to a table.
 @param[in,out]  table           table
 @param[in]      heap            temporary memory heap, or NULL. It is
@@ -424,10 +420,10 @@ reasonably unique temporary file name.
 char *dict_mem_create_temporary_tablename(mem_heap_t *heap, const char *dbtab,
                                           table_id_t id);
 
-static inline bool is_valid_row_version(const uint8_t version) {
+static inline bool is_valid_row_version(const row_version_t version) {
   /* NOTE : 0 is also a valid row versions for rows which are inserted after
   upgrading from earlier INSTANT implementation */
-  if (version <= MAX_ROW_VERSION) {
+  if (std::cmp_less_equal(version, MAX_ROW_VERSION)) {
     return true;
   }
 
@@ -520,7 +516,7 @@ struct dict_col_t {
                             character, in bytes;
                             DATA_MBMINMAXLEN(mbminlen,mbmaxlen);
                             mbminlen=DATA_MBMINLEN(mbminmaxlen);
-                            mbmaxlen=DATA_MBMINLEN(mbminmaxlen) */
+                            mbmaxlen=DATA_MBMAXLEN(mbminmaxlen) */
   /*----------------------*/
   /* End of definitions copied from dtype_t */
   /** @} */
@@ -545,10 +541,10 @@ struct dict_col_t {
   uint32_t phy_pos{UINT32_UNDEFINED};
 
   /* Row version in which this column was added INSTANTly to the table */
-  uint8_t version_added{UINT8_UNDEFINED};
+  row_version_t version_added{INVALID_ROW_VERSION};
 
   /* Row version in which this column was dropped INSTANTly from the table */
-  uint8_t version_dropped{UINT8_UNDEFINED};
+  row_version_t version_dropped{INVALID_ROW_VERSION};
 
  public:
   /* If column prefix is there on row. */
@@ -583,19 +579,19 @@ struct dict_col_t {
   void set_phy_pos(uint32_t pos) { phy_pos = pos; }
 
   bool is_instant_added() const {
-    if (version_added != UINT8_UNDEFINED && version_added > 0) {
+    if (version_added != INVALID_ROW_VERSION && version_added > 0) {
       return true;
     }
     return false;
   }
 
-  uint8_t get_version_added() const {
+  row_version_t get_version_added() const {
     ut_ad(is_instant_added());
     return version_added;
   }
 
-  void set_version_added(uint8_t version) {
-    ut_ad(version == UINT8_UNDEFINED || is_valid_row_version(version));
+  void set_version_added(row_version_t version) {
+    ut_ad(version == INVALID_ROW_VERSION || is_valid_row_version(version));
     version_added = version;
   }
 
@@ -612,19 +608,19 @@ struct dict_col_t {
   }
 
   bool is_instant_dropped() const {
-    if (version_dropped != UINT8_UNDEFINED && version_dropped > 0) {
+    if (version_dropped != INVALID_ROW_VERSION && version_dropped > 0) {
       return true;
     }
     return false;
   }
 
-  uint8_t get_version_dropped() const {
+  row_version_t get_version_dropped() const {
     ut_ad(is_instant_dropped());
     return version_dropped;
   }
 
-  void set_version_dropped(uint8_t version) {
-    ut_ad(version == UINT8_UNDEFINED || is_valid_row_version(version));
+  void set_version_dropped(row_version_t version) {
+    ut_ad(version == INVALID_ROW_VERSION || is_valid_row_version(version));
     version_dropped = version;
   }
 
@@ -737,7 +733,7 @@ struct dict_col_t {
   /** Check if column is dropped before the given version.
   @param[in]    version row version
   @return true if the column is dropped before or in the version. */
-  bool is_dropped_in_or_before(uint8_t version) const {
+  bool is_dropped_in_or_before(row_version_t version) const {
     ut_ad(is_valid_row_version(version));
 
     if (!is_instant_dropped()) {
@@ -750,7 +746,7 @@ struct dict_col_t {
   /** Check if column is added after the current version.
   @param[in]    version row version
   @return true if column is added after the current row version. */
-  bool is_added_after(uint8_t version) const {
+  bool is_added_after(row_version_t version) const {
     ut_ad(is_valid_row_version(version));
 
     if (!is_instant_added()) {
@@ -763,7 +759,7 @@ struct dict_col_t {
   /** Check if a column is visible in given version.
   @param[in]      version         row version
   return true if column is visible in version. */
-  bool is_visible_in_version(uint8_t version) const {
+  bool is_visible_in_version(row_version_t version) const {
     ut_ad(is_valid_row_version(version));
     return (!is_added_after(version) && !is_dropped_in_or_before(version));
   }
@@ -917,6 +913,8 @@ struct dict_field_t {
 
     return col->get_col_phy_pos();
   }
+
+  size_t get_mbmaxlen() const { return DATA_MBMAXLEN(col->mbminmaxlen); }
 };
 
 /** PADDING HEURISTIC BASED ON LINEAR INCREASE OF PADDING TO AVOID
@@ -1023,6 +1021,31 @@ class last_ops_cur_t {
   split then invalidate the cached position as it would be no more
   remain valid. Will be re-cached on post-split insert. */
   bool invalid;
+};
+
+/** Data structure storing index statistics for query optimization. */
+struct dict_index_stats_t {
+#ifndef UNIV_HOTBACKUP
+  /** approximate number of different key values for this index, for each
+  n-column prefix where 1 <= n <= dict_get_n_unique(index) (the array is
+  indexed from 0 to n_uniq-1); we periodically calculate new estimates */
+  uint64_t *n_diff_key_vals;
+
+  /** number of pages that were sampled  to calculate each of
+  n_diff_key_vals[], e.g. stat_n_sample_sizes[3] pages were sampled to get
+  the number n_diff_key_vals[3]. */
+  uint64_t *n_sample_sizes;
+
+  /* approximate number of non-null key values for this index, for each column
+  where 1 <= n <= dict_get_n_unique(index) (the array is indexed from 0 to
+  n_uniq-1); This is used when innodb_stats_method is "nulls_ignored". */
+  uint64_t *n_non_null_key_vals;
+
+  /** approximate index size in database pages */
+  ulint index_size;
+#endif /* !UNIV_HOTBACKUP */
+  /** approximate number of leaf pages in the index tree */
+  ulint n_leaf_pages;
 };
 
 /** "GEN_CLUST_INDEX" is the name reserved for InnoDB default
@@ -1185,30 +1208,12 @@ struct dict_index_t {
   /** the log of modifications during online index creation;
   valid when online_status is ONLINE_INDEX_CREATION */
   row_log_t *online_log;
+#endif /* !UNIV_HOTBACKUP */
 
   /*----------------------*/
   /** Statistics for query optimization */
   /** @{ */
-  /** approximate number of different key values for this index, for each
-  n-column prefix where 1 <= n <= dict_get_n_unique(index) (the array is
-  indexed from 0 to n_uniq-1); we periodically calculate new estimates */
-  uint64_t *stat_n_diff_key_vals;
-
-  /** number of pages that were sampled  to calculate each of
-  stat_n_diff_key_vals[], e.g. stat_n_sample_sizes[3] pages were sampled to get
-  the number stat_n_diff_key_vals[3]. */
-  uint64_t *stat_n_sample_sizes;
-
-  /* approximate number of non-null key values for this index, for each column
-  where 1 <= n <= dict_get_n_unique(index) (the array is indexed from 0 to
-  n_uniq-1); This is used when innodb_stats_method is "nulls_ignored". */
-  uint64_t *stat_n_non_null_key_vals;
-
-  /** approximate index size in database pages */
-  ulint stat_index_size;
-#endif /* !UNIV_HOTBACKUP */
-  /** approximate number of leaf pages in the index tree */
-  ulint stat_n_leaf_pages;
+  dict_index_stats_t stats;
   /** @} */
 
   /** cache the last insert position. Currently limited to auto-generated
@@ -1433,7 +1438,7 @@ struct dict_index_t {
   void create_nullables(uint32_t current_row_version);
 
   /** Return nullable in a specific row version */
-  uint32_t get_nullable_in_version(uint8_t version) const {
+  uint32_t get_nullable_in_version(row_version_t version) const {
     ut_ad(is_valid_row_version(version));
 
     return nullables[version];
@@ -1527,9 +1532,9 @@ struct dict_index_t {
     return get_field(pos)->get_phy_pos();
   }
 
-  uint16_t get_field_phy_pos(ulint pos, uint8_t version) const {
+  uint16_t get_field_phy_pos(ulint pos, row_version_t version) const {
     uint16_t phy_pos = get_field(pos)->get_phy_pos();
-    if (version == UINT8_UNDEFINED) {
+    if (version == INVALID_ROW_VERSION) {
       return phy_pos;
     }
 
@@ -1632,6 +1637,10 @@ struct dict_index_t {
   /** Get the space id of the tablespace to which this index belongs.
   @return the space id. */
   space_id_t space_id() const { return space; }
+
+  /** Check if it is a full-text search (FTS) index
+  @return true if this is a FTS index, false otherwise. */
+  bool is_fts_index() const { return type & DICT_FTS; }
 };
 
 /** The status of online index creation */
@@ -2104,6 +2113,9 @@ struct dict_table_t {
   reason s_cols is a part of dict_table_t */
   dict_s_col_list *s_cols;
 
+  /** Check if the given column is a stored generated column. */
+  dict_s_col_t *is_stored_gcol(dict_col_t *col) const;
+
   /** Column names packed in a character string
   "name1\0name2\0...nameN\0". Until the string contains n_cols, it will
   be allocated from a temporary heap. The final string will be allocated
@@ -2169,11 +2181,6 @@ struct dict_table_t {
   bool in_dirty_dict_tables_list;
 #endif /* UNIV_DEBUG */
 
-  /** Maximum recursive level we support when loading tables chained
-  together with FK constraints. If exceeds this level, we will stop
-  loading child table into memory along with its parent table. */
-  unsigned fk_max_recusive_level : 8;
-
   /** Count of how many foreign key check operations are currently being
   performed on the table. We cannot drop the table while there are
   foreign key checks running on it. */
@@ -2216,16 +2223,26 @@ struct dict_table_t {
   "dict_table_t::stat_clustered_index_size",
   "dict_table_t::stat_sum_of_other_index_sizes",
   "dict_table_t::stat_modified_counter (*)",
-  "dict_table_t::indexes*::stat_n_diff_key_vals[]",
-  "dict_table_t::indexes*::stat_index_size",
-  "dict_table_t::indexes*::stat_n_leaf_pages".
+  "dict_table_t::indexes*::stats::n_diff_key_vals[]",
+  "dict_table_t::indexes*::stats::index_size",
+  "dict_table_t::indexes*::stats::n_leaf_pages".
   (*) Those are not always protected for
   performance reasons. */
   rw_lock_t *stats_latch;
 
+  /** Creation state of 'stats_compute_mutex'. */
+  std::atomic<os_once::state_t> stats_compute_mutex_created;
+
+  /** Mutex protecting table and index statistics calculation process. */
+  ib_mutex_t *stats_compute_mutex;
+
   /** true if statistics have been calculated the first time after
   database startup or table creation. */
   unsigned stat_initialized : 1;
+
+  /** true if statistics have been updated in the background and not yet
+  collected by the optimizer */
+  std::atomic<bool> stats_updated = false;
 
   /** Timestamp of last recalc of the stats. */
   std::chrono::steady_clock::time_point stats_last_recalc;
@@ -2306,8 +2323,8 @@ detect this and will eventually quit sooner. */
 
   /** The state of the background stats thread wrt this table.
   See BG_STAT_NONE, BG_STAT_IN_PROGRESS and BG_STAT_SHOULD_QUIT.
-  Writes are covered by dict_sys->mutex. Dirty reads are possible. */
-  byte stats_bg_flag;
+  Writes are covered by dict_sys->mutex. It is read without mutex. */
+  std::atomic<int8_t> stats_bg_flag;
 
   /** @} */
 #endif /* !UNIV_HOTBACKUP */
@@ -2341,25 +2358,43 @@ detect this and will eventually quit sooner. */
   /** Autoinc counter value to give to the next inserted row. */
   uint64_t autoinc;
 
-  /** Mutex protecting the persisted autoincrement counter. */
+  /** Mutex protecting the persisted autoinc_persisted counter. */
   ib_mutex_t *autoinc_persisted_mutex;
 
-  /** Autoinc counter value that has been persisted in redo logs or
-  DDTableBuffer. It's mainly used when we want to write counter back
-  to DDTableBuffer.
+  /** The autoinc counter value that we would like to be persisted to the
+  DDTableBuffer on the next occasion when the persistent metadata of this table
+  will be stored to it.
+  It may be smaller than the currently stored value (autoinc_buffered) due to
+  the innodb_autoinc_preallocate mechanism.
+  It should be equal to autoinc_buffered if dirty_status==METADATA_BUFFERED.
   This is different from the 'autoinc' above, which could be bigger
   than this one, because 'autoinc' will get updated right after
-  some counters are allocated, but we will write the counter to redo
-  logs and update this counter later. Once all allocated counters
-  have been written to redo logs, 'autoinc' should be exact the next
-  counter of this persisted one.
-  We want this counter because when we need to write the counter back
-  to DDTableBuffer, we had better keep it consistency with the counter
-  that has been written to redo logs. Besides, we can't read the 'autoinc'
-  directly easily, because the autoinc_lock is required and there could
-  be a deadlock.
-  This variable is protected by autoinc_persisted_mutex. */
-  uint64_t autoinc_persisted;
+  some counters are allocated, but we will persist the counter later.
+  Eventually autoinc_persisted should match autoinc, and on clean shutdown we
+  should also make autoinc_buffered match the two and the DDTableBuffer.
+  We want this counter because we can't read the 'autoinc' directly easily,
+  because the autoinc_lock is required and there could be a deadlock.
+  This variable is modified under autoinc_persisted_mutex.
+  It might be temporarily modified to a "fake" (too large) value when the
+  innodb_autoinc_preallocate mechanism is persisting it, but then it happens
+  under both: autoinc_persisted_mutex and dict_persist->mutex.
+  Readers can thus read it:
+  a) under dict_persist->mutex if all they care is to not see "a fake" value,
+     but don't really care "which" of "real" values they'll see
+  b) under autoinc_persisted_mutex if they want to see "most current" value
+  c) without any latch if they just want to avoid "torn" reads */
+  std::atomic<uint64_t> autoinc_persisted;
+
+  /** The autoinc counter value that has been persisted to DDTableBuffer last
+  time during this run of mysqld.
+  It might be larger than autoinc_persisted, due to innodb_autoinc_preallocate
+  mechanism.
+  It might also be zero before first store to DDTableBuffer.
+  This variable is modified under dict_persist->mutex.
+  It can be read without any latch, but the reader must be aware that another
+  thread might be setting it to the autoinc_persisted value it seen some time
+  before (but after setting dirty_status to METADATA_BUFFERED). */
+  std::atomic<uint64_t> autoinc_buffered{0};
 
   /** The position of autoinc counter field in clustered index. This would
   be set when CREATE/ALTER/OPEN TABLE and IMPORT TABLESPACE, and used in
@@ -2367,7 +2402,7 @@ detect this and will eventually quit sooner. */
   be no conflict to access it, so no protection is needed. */
   ulint autoinc_field_no;
 
-  /** The transaction that currently holds the the AUTOINC lock on this table.
+  /** The transaction that currently holds the AUTOINC lock on this table.
   Protected by lock_sys table shard latch. To "peek" the current value one
   can read it without any latch, understanding that in general it may change.
   Such access pattern is correct if trx thread wants to check if it has the lock
@@ -2719,6 +2754,17 @@ detect this and will eventually quit sooner. */
   inline bool support_instant_add_drop() const;
 };
 
+inline dict_s_col_t *dict_table_t::is_stored_gcol(dict_col_t *col) const {
+  if (s_cols != nullptr) {
+    for (auto &stored_gcol : *s_cols) {
+      if (stored_gcol.m_col == col) {
+        return &stored_gcol;
+      }
+    }
+  }
+  return nullptr;
+}
+
 static inline void DICT_TF2_FLAG_SET(dict_table_t *table, uint32_t flag) {
   table->flags2 |= flag;
 }
@@ -2840,13 +2886,13 @@ class Persister {
   @param[in]    size            size of write buffer, should be
                                   at least get_write_size()
   @return the length of bytes written */
-  virtual ulint write(const PersistentTableMetadata &metadata, byte *buffer,
-                      ulint size) const = 0;
+  [[nodiscard]] virtual size_t write(const PersistentTableMetadata &metadata,
+                                     byte *buffer, size_t size) const = 0;
 
   /** Pre-calculate the size of metadata to be written
   @param[in]    metadata        metadata to be written
   @return the size of metadata */
-  virtual ulint get_write_size(
+  [[nodiscard]] virtual size_t get_write_size(
       const PersistentTableMetadata &metadata) const = 0;
 
   /** Read the dynamic metadata from buffer, and store them to
@@ -2859,8 +2905,9 @@ class Persister {
                                   otherwise false
   @return the bytes we read from the buffer if the buffer data
   is complete and we get everything, 0 if the buffer is incompleted */
-  virtual ulint read(PersistentTableMetadata &metadata, const byte *buffer,
-                     ulint size, bool *corrupt) const = 0;
+  [[nodiscard]] virtual size_t read(PersistentTableMetadata &metadata,
+                                    const byte *buffer, size_t size,
+                                    bool *corrupt) const = 0;
 
   /** Aggregate metadata entries into a single metadata instance, considering
   version numbers
@@ -2868,14 +2915,6 @@ class Persister {
   @param[in]     new_entry       metadata entry from logs */
   virtual void aggregate(PersistentTableMetadata &metadata,
                          const PersistentTableMetadata &new_entry) const = 0;
-
-  /** Write MLOG_TABLE_DYNAMIC_META for persistent dynamic
-  metadata of table
-  @param[in]    id              Table id
-  @param[in]    metadata        Metadata used to write the log
-  @param[in,out]        mtr             Mini-transaction */
-  void write_log(table_id_t id, const PersistentTableMetadata &metadata,
-                 mtr_t *mtr) const;
 };
 
 /** Persister used for corrupted indexes */
@@ -2888,13 +2927,14 @@ class CorruptedIndexPersister : public Persister {
   @param[in]    size            size of write buffer, should be at least
                                   get_write_size()
   @return the length of bytes written */
-  ulint write(const PersistentTableMetadata &metadata, byte *buffer,
-              ulint size) const override;
+  [[nodiscard]] size_t write(const PersistentTableMetadata &metadata,
+                             byte *buffer, size_t size) const override;
 
   /** Pre-calculate the size of metadata to be written
   @param[in]    metadata        metadata to be written
   @return the size of metadata */
-  ulint get_write_size(const PersistentTableMetadata &metadata) const override;
+  [[nodiscard]] size_t get_write_size(
+      const PersistentTableMetadata &metadata) const override;
 
   /** Read the corrupted indexes from buffer, and store them to
   metadata object
@@ -2906,8 +2946,9 @@ class CorruptedIndexPersister : public Persister {
                                   otherwise false
   @return the bytes we read from the buffer if the buffer data
   is complete and we get everything, 0 if the buffer is incompleted */
-  ulint read(PersistentTableMetadata &metadata, const byte *buffer, ulint size,
-             bool *corrupt) const override;
+  [[nodiscard]] size_t read(PersistentTableMetadata &metadata,
+                            const byte *buffer, size_t size,
+                            bool *corrupt) const override;
 
   void aggregate(PersistentTableMetadata &metadata,
                  const PersistentTableMetadata &new_entry) const override;
@@ -2927,14 +2968,14 @@ class AutoIncPersister : public Persister {
   @param[in]    size            size of write buffer, should be
                                   at least get_write_size()
   @return the length of bytes written */
-  ulint write(const PersistentTableMetadata &metadata, byte *buffer,
-              ulint size) const override;
+  [[nodiscard]] size_t write(const PersistentTableMetadata &metadata,
+                             byte *buffer, size_t size) const override;
 
   /** Pre-calculate the size of metadata to be written
   @param[in]    metadata        metadata to be written
   @return the size of metadata */
-  inline ulint get_write_size(const PersistentTableMetadata &metadata
-                              [[maybe_unused]]) const override {
+  [[nodiscard]] inline size_t get_write_size(
+      const PersistentTableMetadata &metadata [[maybe_unused]]) const override {
     /* We just return the max possible size that would be used
     if the counter exists, so we don't calculate every time.
     Here we need 1 byte for dynamic metadata type and 11 bytes
@@ -2952,8 +2993,9 @@ class AutoIncPersister : public Persister {
                                   otherwise false
   @return the bytes we read from the buffer if the buffer data
   is complete and we get everything, 0 if the buffer is incomplete */
-  ulint read(PersistentTableMetadata &metadata, const byte *buffer, ulint size,
-             bool *corrupt) const override;
+  [[nodiscard]] size_t read(PersistentTableMetadata &metadata,
+                            const byte *buffer, size_t size,
+                            bool *corrupt) const override;
 
   void aggregate(PersistentTableMetadata &metadata,
                  const PersistentTableMetadata &new_entry) const override;
@@ -2978,7 +3020,7 @@ class Persisters {
   /** Get the persister object with specified type
   @param[in]    type    persister type
   @return Persister object required or NULL if not found */
-  Persister *get(persistent_type_t type) const;
+  [[nodiscard]] Persister *get(persistent_type_t type) const;
 
   /** Add a specified persister of type, we will allocate the Persister
   if there is no such persister exist, otherwise do nothing and return
@@ -2995,7 +3037,8 @@ class Persisters {
   @param[in]    metadata        metadata to serialize
   @param[out]   buffer          buffer to store the serialized metadata
   @return the length of serialized metadata */
-  size_t write(PersistentTableMetadata &metadata, byte *buffer);
+  [[nodiscard]] size_t write(PersistentTableMetadata &metadata,
+                             byte *buffer) const;
 
  private:
   /** A map to store all persisters needed */
@@ -3104,6 +3147,17 @@ inline bool dict_table_autoinc_own(const dict_table_t *table) {
   return (mutex_own(table->autoinc_mutex));
 }
 #endif /* UNIV_DEBUG */
+
+#ifndef UNIV_HOTBACKUP
+/** Data structure storing index statistics. Used as
+temporary state during statistics calculation. The final version of statistics
+for reading by optimizer are stored in dict_index_t::stats. */
+struct dict_index_constructed_stats_t {
+  dict_index_stats_t stats;
+  unsigned type : DICT_IT_BITS;
+  unsigned n_uniq : 10;
+};
+#endif /* !UNIV_HOTBACKUP */
 
 #include "dict0mem.ic"
 

@@ -34,6 +34,7 @@ call mtr.add_suppression("Failure when cleaning Group Replication server state")
 call mtr.add_suppression("Failure when unregistering the server state observers");
 call mtr.add_suppression("Failure when unregistering the transactions state observers");
 call mtr.add_suppression("Failure when unregistering the binlog state observers");
+call mtr.add_suppression("Failure when unregistering service 'group_replication_flow_control_service'");
 call mtr.add_suppression("Group Replication plugin is not installed");
 call mtr.add_suppression("For the creation of replication channels the server id must be different from 0");
 call mtr.add_suppression("Unable to start Group Replication. Replication applier infrastructure is not initialized since the server was started with server_id=0. Please, restart the server with server_id larger than 0.");
@@ -58,7 +59,7 @@ SET SESSION sql_log_bin= 1;
 --echo
 --echo ############################################################
 --echo # 2. Both start and install plugin must fail.
---disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT,ER_WARN_DEPRECATED_SYNTAX ONCE
+--disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT ONCE
 --error ER_GROUP_REPLICATION_CONFIGURATION
 START GROUP_REPLICATION;
 
@@ -75,11 +76,11 @@ START GROUP_REPLICATION;
 --eval SET GLOBAL server_id= $_server_id
 --source include/install_group_replication_plugin.inc
 
---disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT,ER_WARN_DEPRECATED_SYNTAX ONCE
+--disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT ONCE
 --error ER_GROUP_REPLICATION_CONFIGURATION
 START GROUP_REPLICATION;
 
---disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT,ER_WARN_DEPRECATED_SYNTAX ONCE
+--disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT ONCE
 --error ER_GROUP_REPLICATION_CONFIGURATION
 START GROUP_REPLICATION;
 

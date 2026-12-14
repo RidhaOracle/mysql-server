@@ -54,17 +54,23 @@
 
 #include <atomic>  // error_handler_hook
 #include <cstring>
+#include <optional>
+#include <string>
 
+#include "my_clone.h"
 #include "my_compiler.h"
 #include "my_compress.h"
 #include "my_inttypes.h"
+#include "my_server_version.h"
 #include "mysql/my_loglevel.h"
 
 /* HAVE_PSI_*_INTERFACE */
 #include "my_psi_config.h" /* IWYU pragma: keep */
 
 #include "my_sharedlib.h"
+// IWYU pragma: begin_exports
 #include "mysql/components/services/bits/my_io_bits.h"
+#include "mysql/components/services/bits/my_syslog_bits.h"
 #include "mysql/components/services/bits/mysql_cond_bits.h"
 #include "mysql/components/services/bits/mysql_mutex_bits.h"
 #include "mysql/components/services/bits/psi_bits.h"
@@ -73,8 +79,38 @@
 #include "mysql/components/services/bits/psi_metric_bits.h"
 #include "mysql/components/services/bits/psi_stage_bits.h"
 #include "mysql/components/services/bits/server_telemetry_logs_client_bits.h"
-#include "sql/stream_cipher.h"
+// IWYU pragma: end_exports
 #include "string_with_len.h"
+
+/**
+  Resolve a stack address suitable for stack-usage accounting.
+
+  In ordinary builds, @p local_marker is returned unchanged. Callers
+  normally pass the address of a local variable, which represents the
+  current stack location on platforms without AddressSanitizer's fake
+  stack.
+
+  In ASan builds, local variables can be relocated to ASan's fake stack.
+  Such an address cannot be compared with a thread's physical stack
+  origin, so the marker is intentionally ignored and a physical address
+  from the current frame is returned instead.
+
+  @param local_marker Conventional local stack marker supplied by the
+                      caller. It is used only outside ASan builds.
+  @returns A stack address that is comparable with the THD stack base.
+*/
+ALWAYS_INLINE const char *resolve_stack_pointer(
+    [[maybe_unused]] const void *local_marker) {
+#ifdef HAVE_ASAN
+#if defined(__GNUC__) || defined(__clang__)
+  return static_cast<const char *>(__builtin_frame_address(0));
+#else /* Not GCC/Clang */
+  return static_cast<const char *>(local_marker);
+#endif
+#else /* Not ASAN */
+  return static_cast<const char *>(local_marker);
+#endif
+}
 
 class MY_CHARSET_LOADER;
 
@@ -208,14 +244,8 @@ extern DebugSyncCallbackFp debug_sync_C_callback_ptr;
     if (debug_sync_C_callback_ptr != NULL)                              \
       (*debug_sync_C_callback_ptr)(STRING_WITH_LEN(_sync_point_name_)); \
   } while (0)
-#define DEBUG_SYNC_C_IF_THD(thd, _sync_point_name_)                     \
-  do {                                                                  \
-    if (debug_sync_C_callback_ptr != NULL && thd)                       \
-      (*debug_sync_C_callback_ptr)(STRING_WITH_LEN(_sync_point_name_)); \
-  } while (0)
 #else
 #define DEBUG_SYNC_C(_sync_point_name_)
-#define DEBUG_SYNC_C_IF_THD(thd, _sync_point_name_)
 #endif /* defined(ENABLED_DEBUG_SYNC) */
 
 #ifdef HAVE_LINUX_LARGE_PAGES
@@ -308,14 +338,6 @@ enum flush_type {
   FLUSH_FORCE_WRITE
 };
 
-struct DYNAMIC_ARRAY {
-  uchar *buffer{nullptr};
-  uint elements{0}, max_element{0};
-  uint alloc_increment{0};
-  uint size_of_element{0};
-  PSI_memory_key m_psi_key{PSI_NOT_INSTRUMENTED};
-};
-
 struct MY_TMPDIR {
   char **list{nullptr};
   uint cur{0}, max{0};
@@ -345,6 +367,7 @@ struct IO_CACHE_SHARE {
   int error;           /* Last error. */
 };
 
+class Stream_cipher;
 struct IO_CACHE /* Used when caching files */
 {
   /* Offset in file corresponding to the first byte of uchar* buffer. */
@@ -572,6 +595,10 @@ struct USED_MEM {
 
 /* Prototypes for mysys and my_func functions */
 
+extern size_t escape_string_for_mysql(const CHARSET_INFO *charset_info,
+                                      char *to, size_t to_length,
+                                      const char *from, size_t length);
+
 extern int my_copy(const char *from, const char *to, myf MyFlags);
 extern int my_delete(const char *name, myf MyFlags);
 extern int my_getwd(char *buf, size_t size, myf MyFlags);
@@ -588,6 +615,9 @@ extern int my_close(File fd, myf MyFlags);
 extern int my_mkdir(const char *dir, int Flags, myf MyFlags);
 extern int my_readlink(char *to, const char *filename, myf MyFlags);
 extern int my_is_symlink(const char *filename, ST_FILE_ID *file_id);
+extern bool my_rm_dir_w_symlink(const char *directory_path, bool send_error,
+                                bool send_intermediate_errors,
+                                bool &directory_deletion_failed);
 extern int my_realpath(char *to, const char *filename, myf MyFlags);
 extern int my_is_same_file(File file, const ST_FILE_ID *file_id);
 extern File my_create_with_symlink(const char *linkname, const char *filename,
@@ -619,9 +649,6 @@ extern my_off_t my_ftell(FILE *stream);
 
 // Maximum size of message  that will be logged.
 #define MAX_SYSLOG_MESSAGE_SIZE 1024
-
-/* Platform-independent SysLog support */
-enum my_syslog_options { MY_SYSLOG_PIDS = 1 };
 
 extern int my_openlog(const char *eventSourceName, int option, int facility);
 extern int my_closelog();
@@ -714,7 +741,9 @@ extern void free_tmpdir(MY_TMPDIR *tmpdir);
 
 extern size_t dirname_part(char *to, const char *name, size_t *to_res_length);
 extern size_t dirname_length(const char *name);
-#define base_name(A) (A + dirname_length(A))
+ALWAYS_INLINE const char *base_name(const char *A) {
+  return A + dirname_length(A);
+}
 extern int test_if_hard_path(const char *dir_name);
 extern bool has_path(const char *name);
 extern char *convert_dirname(char *to, const char *from, const char *from_end);
@@ -790,20 +819,6 @@ const size_t MY_MAX_TEMP_FILENAME_LEN = 19;
 #endif
 File create_temp_file(char *to, const char *dir, const char *pfx, int mode,
                       UnlinkOrKeepFile unlink_or_keep, myf MyFlags);
-
-// Use Prealloced_array or std::vector or something similar in C++
-extern bool my_init_dynamic_array(DYNAMIC_ARRAY *array, PSI_memory_key key,
-                                  uint element_size, void *init_buffer,
-                                  uint init_alloc, uint alloc_increment);
-/* init_dynamic_array() function is deprecated */
-
-#define dynamic_element(array, array_index, type) \
-  ((type)((array)->buffer) + (array_index))
-
-/* Some functions are still in use in C++, because HASH uses DYNAMIC_ARRAY */
-extern bool insert_dynamic(DYNAMIC_ARRAY *array, const void *element);
-extern void *alloc_dynamic(DYNAMIC_ARRAY *array);
-extern void delete_dynamic(DYNAMIC_ARRAY *array);
 
 extern bool init_dynamic_string(DYNAMIC_STRING *str, const char *init_str,
                                 size_t init_alloc);
@@ -889,7 +904,7 @@ extern uint get_collation_number(const char *name);
 extern const char *get_collation_name(uint charset_number);
 
 extern CHARSET_INFO *get_charset(uint cs_number, myf flags);
-extern CHARSET_INFO *get_charset_by_name(const char *cs_name, myf flags);
+extern CHARSET_INFO *get_charset_by_name(const char *collation_name, myf flags);
 extern CHARSET_INFO *my_collation_get_by_name(const char *collation_name,
                                               myf flags, MY_CHARSET_ERRMSG *);
 extern CHARSET_INFO *get_charset_by_csname(const char *cs_name, uint cs_flags,
@@ -903,18 +918,11 @@ extern bool resolve_collation(const char *cl_name,
                               const CHARSET_INFO **cl);
 extern char *get_charsets_dir(char *buf);
 
-extern size_t escape_string_for_mysql(const CHARSET_INFO *charset_info,
-                                      char *to, size_t to_length,
-                                      const char *from, size_t length);
 extern void charset_uninit();
 #ifdef _WIN32
 /* File system character set */
 extern CHARSET_INFO *fs_character_set(void);
-#endif
-extern size_t escape_quotes_for_mysql(CHARSET_INFO *charset_info, char *to,
-                                      size_t to_length, const char *from,
-                                      size_t length, char quote);
-#ifdef _WIN32
+
 extern bool have_tcpip; /* Is set if tcpip is used */
 
 /* implemented in my_windac.c */
@@ -980,13 +988,6 @@ extern void set_psi_transaction_service(void *psi);
 extern MYSQL_PLUGIN_IMPORT PSI_tls_channel_bootstrap *psi_tls_channel_hook;
 extern void set_psi_tls_channel_service(void *psi);
 #endif /* HAVE_PSI_INTERFACE */
-
-/* Total physical memory available */
-[[nodiscard]] extern unsigned long long my_physical_memory();
-
-/* Compares versions and determine if clone is allowed */
-[[nodiscard]] extern bool are_versions_clone_compatible(std::string ver1,
-                                                        std::string ver2);
 
 /**
   @} (end of group MYSYS)

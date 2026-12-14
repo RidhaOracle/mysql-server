@@ -38,7 +38,7 @@
 #include "connection.h"
 #include "mysql/harness/config_parser.h"
 #include "mysql/harness/stdx/expected.h"
-#include "tcp_address.h"
+#include "routing_guidelines/routing_guidelines.h"
 
 class MySQLRoutingBase;
 class BaseProtocol;
@@ -58,6 +58,7 @@ class ROUTING_EXPORT MySQLRoutingAPI {
   std::string get_destination_cluster_name() const;
   std::string get_destination_replicaset_name() const;
 
+  DestinationNodesStateNotifier *get_destinations_state_notifier() const;
   int get_max_connections() const;
   uint64_t get_max_connect_errors() const;
 
@@ -102,13 +103,27 @@ class ROUTING_EXPORT MySQLRoutingAPI {
     time_point_type last_received_from_server;
   };
 
+  struct SslOptions {
+    mysql_ssl_mode ssl_mode;
+    std::string tls_version;
+    std::string ssl_cipher;
+    std::string ca;
+    std::string capath;
+    std::string crl;
+    std::string crlpath;
+    std::string cert;
+    std::string key;
+    std::string curves;
+  };
+
   std::vector<ConnData> get_connections() const;
 
   // status
   int get_active_connections() const;
   int get_total_connections() const;
 
-  std::vector<mysql_harness::TCPAddress> get_destinations() const;
+  std::vector<mysql_harness::Destination> get_destination_candidates() const;
+  SslOptions get_destination_ssl_options() const;
 
   stdx::expected<void, std::string> refresh_socket_acceptor_state();
 
@@ -140,9 +155,25 @@ class ROUTING_EXPORT MySQLRoutingComponent {
   uint64_t current_total_connections();
   uint64_t max_total_connections() const { return max_total_connections_; }
 
-  MySQLRoutingConnectionBase *get_connection(const std::string &ep);
+  std::optional<std::reference_wrapper<const rapidjson::Document>>
+  routing_guidelines_document() const;
+
+  std::optional<rapidjson::Document> routing_guidelines_document_schema() const;
 
   std::vector<std::string> route_names() const;
+
+  void set_routing_guidelines(const std::string &routing_guidelines_document);
+
+  bool routing_guidelines_initialized() const;
+
+  std::shared_ptr<routing_guidelines::Routing_guidelines_engine>
+  get_routing_guidelines() {
+    std::lock_guard<std::mutex> lock{routing_guidelines_mtx_};
+    return routing_guidelines_;
+  }
+
+  MySQLRoutingConnectionBase *get_connection(
+      const std::string &client_endpoint);
 
  private:
   // disable copy, as we are a single-instance
@@ -155,6 +186,10 @@ class ROUTING_EXPORT MySQLRoutingComponent {
   uint64_t max_total_connections_{0};
 
   MySQLRoutingComponent() = default;
+
+  mutable std::mutex routing_guidelines_mtx_;
+  std::shared_ptr<routing_guidelines::Routing_guidelines_engine>
+      routing_guidelines_{nullptr};
 };
 
 #endif

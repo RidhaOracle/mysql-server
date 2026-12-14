@@ -14,15 +14,16 @@ EXPLAIN FORMAT=TREE
 SELECT 1 FROM t1, LATERAL (SELECT DISTINCT t1.x) AS dt, t2
 WHERE t2.pk = dt.x;
 EXPLAIN
--> Nested loop inner join  (cost=0.5..0.5 rows=1)
-    -> Table scan on t1  (cost=0.25..0.25 rows=1)
-    -> Nested loop inner join  (cost=0.25..0.25 rows=1)
-        -> Stream results  (cost=0..0 rows=1)
-            -> Rows fetched before execution  (cost=0..0 rows=1)
-        -> Single-row covering index lookup on t2 using PRIMARY (pk=dt.x)  (cost=0.25..0.25 rows=1)
+-> Nested loop inner join  (rows=1)
+    -> Table scan on t1  (rows=1)
+    -> Nested loop inner join  (rows=1)
+        -> Stream results  (rows=1)
+            -> Rows fetched before execution  (rows=1)
+        -> Single-row covering index lookup on t2 using PRIMARY (pk = dt.x)  (rows=1)
 
 Warnings:
 Note	1276	Field or reference 'test.t1.x' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select 1 AS `1` from `test`.`t1` join lateral (/* select#2 */ select distinct `test`.`t1`.`x` AS `x`) `dt` join `test`.`t2` where multiple equal(`test`.`t2`.`pk`, `dt`.`x`)
 SELECT 1 FROM
 t1,
 LATERAL (SELECT DISTINCT t1.x) AS dt1,

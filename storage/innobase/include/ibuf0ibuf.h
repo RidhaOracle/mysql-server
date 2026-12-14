@@ -44,7 +44,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 /** Default value for maximum on-disk size of change buffer in terms
 of percentage of the buffer pool. */
-constexpr uint32_t CHANGE_BUFFER_DEFAULT_SIZE = 25;
+constexpr uint32_t CHANGE_BUFFER_DEFAULT_SIZE = 5;
 
 #ifndef UNIV_HOTBACKUP
 /* Possible operations buffered in the insert/whatever buffer. See
@@ -209,7 +209,7 @@ static inline bool ibuf_bitmap_page(const page_id_t &page_id,
                                     const page_size_t &page_size);
 
 /** Checks if a page is a level 2 or 3 page in the ibuf hierarchy of pages.
-Must not be called when recv_no_ibuf_operations==true.
+Must not be called when recv_recovery_is_on().
 @param[in]      page_id         page id
 @param[in]      page_size       page size
 @param[in]      x_latch         false if relaxed check (avoid latching the
@@ -225,7 +225,7 @@ in which case a new transaction is created.
                                  mtr_t *mtr) MY_ATTRIBUTE((warn_unused_result));
 
 /** Checks if a page is a level 2 or 3 page in the ibuf hierarchy of pages.
-Must not be called when recv_no_ibuf_operations==true.
+Must not be called when recv_recovery_is_on().
 @param[in]      page_id         Tablespace/page identifier
 @param[in]      page_size       Page size
 @param[in]  location Location where requested
@@ -313,14 +313,13 @@ ulint ibuf_count_get(const page_id_t &page_id);
 /** Looks if the insert buffer is empty.
  @return true if empty */
 bool ibuf_is_empty(void);
+
+/** Evicts a page if the change buffer bitmap records buffered changes for it.
+The caller must not own any page latches or buffer pool mutexes.
+@param[in] page_id page identifier */
+void ibuf_evict_if_has_buffered_changes(const page_id_t &page_id);
 /** Prints info of ibuf. */
 void ibuf_print(FILE *file); /*!< in: file where to print */
-/********************************************************************
-Read the first two bytes from a record's fourth field (counter field in new
-records; something else in older records).
-@return "counter" field, or ULINT_UNDEFINED if for some reason it can't be read
-*/
-ulint ibuf_rec_get_counter(const rec_t *rec); /*!< in: ibuf record */
 
 /** Determine if there is any multi-value field data on the change buffer
 record

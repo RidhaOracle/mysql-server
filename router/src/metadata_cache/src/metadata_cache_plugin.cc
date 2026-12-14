@@ -38,6 +38,7 @@
 #include "mysql/harness/dynamic_config.h"
 #include "mysql/harness/loader_config.h"
 #include "mysql/harness/logging/logging.h"
+#include "mysql/harness/tls_reload_component.h"
 #include "mysqlrouter/mysql_client_thread_token.h"
 #include "mysqlrouter/mysql_session.h"  // kSslModePreferred
 #include "mysqlrouter/supported_metadata_cache_options.h"
@@ -113,11 +114,12 @@ class MetadataServersStateListener
     metadata_cache::MetadataCacheAPI::instance()->remove_state_listener(this);
   }
 
-  void notify_instances_changed(
-      const metadata_cache::ClusterTopology &cluster_topology,
-      const bool md_servers_reachable, const uint64_t view_id) override {
+  void notify_instances_changed(const bool md_servers_reachable,
+                                const uint64_t view_id) override {
     if (!md_servers_reachable) return;
 
+    const auto &cluster_topology =
+        metadata_cache::MetadataCacheAPI::instance()->get_cluster_topology();
     if (cluster_topology.metadata_servers.empty()) {
       // This happens for example when the router could connect to one of the
       // metadata servers but failed to fetch metadata because the connection
@@ -130,10 +132,10 @@ class MetadataServersStateListener
 
     // need to convert from ManagedInstance to uri string
     std::vector<std::string> metadata_servers_str;
-    for (auto &md_server : cluster_topology.metadata_servers) {
+    for (const auto &md_server : cluster_topology.metadata_servers) {
       mysqlrouter::URI uri;
       uri.scheme = "mysql";
-      uri.host = md_server.address();
+      uri.host = md_server.hostname();
       uri.port = md_server.port();
       metadata_servers_str.emplace_back(uri.str());
     }
@@ -163,6 +165,8 @@ static void start(mysql_harness::PluginFuncEnv *env) {
   std::unique_ptr<MetadataServersStateListener> md_servers_state_listener;
 
   // launch metadata cache
+  auto tls_reload_registration =
+      mysql_harness::TlsReloadComponent::kInvalidRegistrationId;
   try {
     using namespace std::string_literals;
 
@@ -231,7 +235,8 @@ static void start(mysql_harness::PluginFuncEnv *env) {
                          config.metadata_servers_addresses, ttl_config,
                          config.ssl_options, target_cluster, session_config,
                          g_router_attributes, config.thread_stack_size,
-                         config.use_gr_notifications, config.get_view_id());
+                         config.use_gr_notifications, config.get_view_id(),
+                         config.close_connection_after_refresh);
 
     // register callback
     md_cache_dynamic_state = std::move(config.metadata_cache_dynamic_state);
@@ -243,6 +248,18 @@ static void start(mysql_harness::PluginFuncEnv *env) {
 
     // start metadata cache
     md_cache->cache_start();
+
+    tls_reload_registration =
+        mysql_harness::TlsReloadComponent::get_instance().register_callback(
+            "metadata_cache",
+            [md_cache]() -> mysql_harness::TlsReloadComponent::Result {
+              try {
+                md_cache->reload_tls();
+                return mysql_harness::TlsReloadComponent::Result{};
+              } catch (const std::exception &e) {
+                return stdx::unexpected(std::string{e.what()});
+              }
+            });
   } catch (const std::runtime_error &exc) {  // metadata_cache::metadata_error
                                              // inherits from runtime_error
     set_error(env, mysql_harness::kRuntimeError, "%s", exc.what());
@@ -257,13 +274,18 @@ static void start(mysql_harness::PluginFuncEnv *env) {
 
   // keep it running until Harness tells us to shut down
   wait_for_stop(env, 0);
+  if (tls_reload_registration !=
+      mysql_harness::TlsReloadComponent::kInvalidRegistrationId) {
+    mysql_harness::TlsReloadComponent::get_instance().unregister_callback(
+        tls_reload_registration);
+  }
   metadata_cache::MetadataCacheAPI::instance()->cache_stop();
 }
 
-static const std::array<const char *, 2> required = {{
+static constexpr std::array required{
     "logger",
     "router_protobuf",
-}};
+};
 
 static void expose_configuration(mysql_harness::PluginFuncEnv *env,
                                  const char * /*key*/, bool initial) {

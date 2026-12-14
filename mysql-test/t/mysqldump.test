@@ -3,6 +3,8 @@
 
 # Binlog is required
 --source include/have_log_bin.inc
+# This test doesn't support GTID
+--source include/rpl/set_gtid_mode_off.inc
 
 # Save the initial number of concurrent sessions
 --source include/count_sessions.inc
@@ -2159,7 +2161,7 @@ DROP TABLE `comment_table`;
 
 CREATE DATABASE `test-database`;
 USE `test-database`;
-CREATE TABLE `test` (`c1` VARCHAR(10)) ENGINE=MYISAM DEFAULT CHARSET=utf8mb3 COLLATE=utf8_unicode_ci;
+CREATE TABLE `test` (`c1` VARCHAR(10)) ENGINE=MYISAM DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_unicode_ci;
 
 DELIMITER |;
 CREATE TRIGGER `trig` BEFORE INSERT ON `test` FOR EACH ROW BEGIN
@@ -2291,7 +2293,7 @@ SET GLOBAL EVENT_SCHEDULER = ON;
 --echo #
 USE `test`;
 CREATE TABLE t1 (a int, b int);
-CREATE TRIGGER tt1_t1 BEFORE INSERT ON t1 FOR EACH ROW 
+CREATE TRIGGER tt1_t1 BEFORE INSERT ON t1 FOR EACH ROW
   SET NEW.b=NEW.a + 10;
 
 INSERT INTO t1 (a) VALUES (1),(2),(3);
@@ -2393,7 +2395,7 @@ DROP DATABASE b12688860_db;
 #SET @@global.log_output="TABLE";
 #SET @@global.general_log='OFF';
 #SET @@global.slow_query_log='OFF';
-#DROP DATABASE mysql; 
+#DROP DATABASE mysql;
 #--exec $MYSQL < $MYSQLTEST_VARDIR/tmp/bug45740.sql
 #SHOW CREATE TABLE mysql.general_log;
 #SHOW CREATE TABLE mysql.slow_log;
@@ -2402,7 +2404,7 @@ DROP DATABASE b12688860_db;
 #SET @@global.log_output=       @old_log_output_state;
 #SET @@global.slow_query_log=   @old_slow_query_log_state;
 #SET @@global.general_log=      @old_general_log_state;
- 
+
 --echo #
 --echo # End of 5.1 tests
 --echo #
@@ -2671,6 +2673,18 @@ FROM information_schema.COLUMN_STATISTICS;
 
 --let $assert_select= \/\*!80002 ANALYZE TABLE `t1` UPDATE HISTOGRAM ON `col1` WITH 22 BUCKETS \*\/;
 --let $assert_count= 1
+--let $assert_text= Check for ANALYZE TABLE with histogram clause
+--source include/assert_grep.inc
+
+--echo #
+--echo # Bug#35209008: mysqldump --column-statistics has invalid default value
+--echo #   by default the option must be disabled
+--echo #
+
+--exec $MYSQL_DUMP column_statistics_dump t1 > $assert_file
+
+--let $assert_select= \/\*!80002 ANALYZE TABLE `t1` UPDATE HISTOGRAM ON `col1` WITH 22 BUCKETS \*\/;
+--let $assert_count= 0
 --let $assert_text= Check for ANALYZE TABLE with histogram clause
 --source include/assert_grep.inc
 
@@ -3025,3 +3039,208 @@ SHOW FULL TABLES IN skip_views_db WHERE TABLE_TYPE LIKE 'VIEW';
 DROP DATABASE skip_views_db;
 DROP DATABASE skip_views_db2;
 
+--echo #
+--echo # WL#16358 Support for Libraries
+--echo #
+
+create database mysqldump_test_db;
+
+create procedure mysqldump_test_db.sp1() select 'hello';
+--disable_warnings
+create library mysqldump_test_db.sp1 LANGUAGE JAVASCRIPT COMMENT 'Library Comment' AS " export function f(n) {  return '$$' } ";
+create library mysqldump_test_db.sp2 LANGUAGE JAVASCRIPT COMMENT 'Library Comment' AS " export function f(n) {  return '$$' + '$JAVASCRIPT$' } ";
+create function mysqldump_test_db.sp1(n INTEGER) RETURNS INTEGER LANGUAGE JAVASCRIPT
+USING (mysqldump_test_db.sp1)
+as " return sp1.f(n) ";
+--enable_warnings
+
+--exec $MYSQL_DUMP --skip-comments --routines --databases mysqldump_test_db > $MYSQLTEST_VARDIR/tmp/mysqldump.sql
+--echo # Console dump.
+--exec $MYSQL_DUMP --skip-comments --routines --databases mysqldump_test_db
+--echo # Console XML dump.
+--exec $MYSQL_DUMP --skip-comments --routines --databases mysqldump_test_db --xml
+
+--echo # Drop the routines and the libraries and confirm they're gone.
+drop procedure mysqldump_test_db.sp1;
+drop function mysqldump_test_db.sp1;
+drop library mysqldump_test_db.sp1;
+drop library mysqldump_test_db.sp2;
+
+--echo # Import back the exported routines that were just deleted.
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/mysqldump.sql
+show create procedure mysqldump_test_db.sp1;
+show create function mysqldump_test_db.sp1;
+show create library mysqldump_test_db.sp1;
+show create library mysqldump_test_db.sp2;
+--remove_file $MYSQLTEST_VARDIR/tmp/mysqldump.sql
+drop database mysqldump_test_db;
+
+--echo #
+--echo # WL#16358 Support for Libraries: test orphaned stored programs
+--echo #
+
+create database mysqldump_test_db;
+--disable_warnings
+create library mysqldump_test_db.lib1 LANGUAGE JAVASCRIPT AS " export function f1() {  return 1 } ";
+create library mysqldump_test_db.lib2 LANGUAGE JAVASCRIPT AS " export function f2() {  return 2 } ";
+create library mysqldump_test_db.lib3 LANGUAGE JAVASCRIPT AS " export function f3() {  return 3 } ";
+create function mysqldump_test_db.sp1() RETURNS INTEGER LANGUAGE JAVASCRIPT
+USING (mysqldump_test_db.lib1, mysqldump_test_db.lib2, mysqldump_test_db.lib3)
+as " return lib1.f1() + lib2.f2() +  lib3.f3()";
+--enable_warnings
+
+drop library mysqldump_test_db.lib2;
+
+show create function mysqldump_test_db.sp1;
+
+--echo # Because of dropped lib2, sp1 cannot be recreated anymore
+--error 2
+--exec $MYSQL_DUMP --skip-comments --routines --databases mysqldump_test_db > $MYSQLTEST_VARDIR/tmp/mysqldump.sql
+--echo # Console dump.
+--error 2
+--exec $MYSQL_DUMP --skip-comments --routines --databases mysqldump_test_db
+--echo # Console XML dump.
+--error 2
+--exec $MYSQL_DUMP --skip-comments --routines --databases mysqldump_test_db --xml
+
+--disable_warnings
+create library mysqldump_test_db.lib2 LANGUAGE JAVASCRIPT AS " export function f2() {  return 22 } ";
+--enable_warnings
+--echo # Now that lib2 is there again, dump should work
+--exec $MYSQL_DUMP --skip-comments --routines --databases mysqldump_test_db > $MYSQLTEST_VARDIR/tmp/mysqldump.sql
+
+drop function mysqldump_test_db.sp1;
+drop library mysqldump_test_db.lib1;
+drop library mysqldump_test_db.lib2;
+drop library mysqldump_test_db.lib3;
+
+--echo # Import back the exported routines that were just deleted.
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/mysqldump.sql
+
+show create function mysqldump_test_db.sp1;
+show create library mysqldump_test_db.lib1;
+show create library mysqldump_test_db.lib2;
+show create library mysqldump_test_db.lib3;
+
+--remove_file $MYSQLTEST_VARDIR/tmp/mysqldump.sql
+
+drop database mysqldump_test_db;
+
+--echo #
+--echo # Bug#38939358 mysqldump --replace must not add IGNORE for
+--echo # innodb_table_stats.
+--echo #
+CREATE TABLE test.bug38939358_t1(i INT PRIMARY KEY);
+INSERT INTO test.bug38939358_t1 VALUES (1);
+--exec $MYSQL test -e "ANALYZE TABLE bug38939358_t1" > /dev/null
+--exec $MYSQL_DUMP --replace --skip-comments --where="database_name='test' and table_name='bug38939358_t1'" mysql innodb_table_stats > $MYSQLTEST_VARDIR/tmp/bug38939358.dump
+--exec grep -q '^REPLACE INTO `innodb_table_stats`' $MYSQLTEST_VARDIR/tmp/bug38939358.dump
+--error 1
+--exec grep -q '^REPLACE IGNORE INTO `innodb_table_stats`' $MYSQLTEST_VARDIR/tmp/bug38939358.dump
+DROP TABLE test.bug38939358_t1;
+--remove_file $MYSQLTEST_VARDIR/tmp/bug38939358.dump
+
+--echo # Verify that text in a regular view body cannot make mysqldump treat it
+--echo # as a JSON duality view.
+CREATE DATABASE mysqldump_regular_view;
+CREATE VIEW mysqldump_regular_view.v1 AS
+  SELECT ' JSON RELATIONAL DUALITY VIEW ' AS view_text;
+--exec $MYSQL_DUMP --skip-comments --no-data mysqldump_regular_view v1 > $MYSQLTEST_VARDIR/tmp/mysqldump_regular_view.sql
+--exec grep -q '^/\*!50001 VIEW .*JSON RELATIONAL DUALITY VIEW.* \*/;$' $MYSQLTEST_VARDIR/tmp/mysqldump_regular_view.sql
+DROP DATABASE mysqldump_regular_view;
+--remove_file $MYSQLTEST_VARDIR/tmp/mysqldump_regular_view.sql
+
+--echo # Verify that a JSON duality view containing version comments can be
+--echo # dumped and restored.
+CREATE DATABASE mysqldump_jdv;
+CREATE TABLE mysqldump_jdv.singleton_t (
+  id INT PRIMARY KEY,
+  checked_value INT,
+  protected_value INT
+);
+
+CREATE TABLE mysqldump_jdv.root_t (
+  id INT PRIMARY KEY,
+  singleton_id INT,
+  checked_value INT,
+  protected_value INT,
+  FOREIGN KEY (singleton_id) REFERENCES mysqldump_jdv.singleton_t(id)
+);
+
+CREATE TABLE mysqldump_jdv.nested_t (
+  id INT PRIMARY KEY,
+  root_id INT,
+  checked_value INT,
+  protected_value INT,
+  FOREIGN KEY (root_id) REFERENCES mysqldump_jdv.root_t(id)
+);
+
+INSERT INTO mysqldump_jdv.singleton_t VALUES (10, 100, 200);
+INSERT INTO mysqldump_jdv.root_t VALUES (1, 10, 1000, 2000);
+INSERT INTO mysqldump_jdv.nested_t VALUES (100, 1, 10000, 20000),
+                                               (101, 1, 10001, 20001);
+
+CREATE ALGORITHM=MERGE
+DEFINER=CURRENT_USER()
+SQL SECURITY DEFINER
+JSON RELATIONAL DUALITY VIEW mysqldump_jdv.dv1 AS
+SELECT JSON_DUALITY_OBJECT(
+  WITH (INSERT, UPDATE, DELETE, CHECK)
+  '_id' : r.id WITH (NO UPDATE, NO CHECK),
+  'checked_value' : r.checked_value WITH (UPDATE, CHECK),
+  'protected_value' : r.protected_value WITH (NO UPDATE, NO CHECK),
+  'singleton' : (
+    SELECT JSON_DUALITY_OBJECT(
+      WITH (UPDATE, CHECK)
+      'id' : s.id WITH (NO UPDATE, NO CHECK),
+      'checked_value' : s.checked_value WITH (UPDATE, CHECK),
+      'protected_value' : s.protected_value WITH (NO UPDATE, NO CHECK)
+    )
+    FROM mysqldump_jdv.singleton_t AS s
+    WHERE s.id = r.singleton_id
+  ),
+  'nested' : (
+    SELECT JSON_ARRAYAGG(
+      JSON_DUALITY_OBJECT(
+        WITH (NO INSERT, NO UPDATE, NO DELETE, NO CHECK)
+        'id' : n.id WITH (NO UPDATE, CHECK),
+        'checked_value' : n.checked_value WITH (UPDATE, CHECK),
+        'protected_value' : n.protected_value WITH (NO UPDATE, NO CHECK)
+      )
+    )
+    FROM mysqldump_jdv.nested_t AS n
+    WHERE n.root_id = r.id
+  )
+)
+FROM mysqldump_jdv.root_t AS r;
+
+--exec $MYSQL_DUMP --skip-comments --databases mysqldump_jdv > $MYSQLTEST_VARDIR/tmp/mysqldump_jdv.sql
+--exec grep -q '^CREATE ALGORITHM=.*JSON RELATIONAL DUALITY VIEW' $MYSQLTEST_VARDIR/tmp/mysqldump_jdv.sql
+--echo # Dumped JDV definition, including its versioned annotations.
+--exec sed 's/AS SELECT /AS SELECT/' $MYSQLTEST_VARDIR/tmp/mysqldump_jdv.sql
+
+DROP DATABASE mysqldump_jdv;
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/mysqldump_jdv.sql
+
+SELECT data->>'$._id' AS id,
+       data->>'$.checked_value' AS root_value,
+       data->>'$.singleton.checked_value' AS singleton_value,
+       data->>'$.nested[0].checked_value' AS nested_value
+FROM mysqldump_jdv.dv1;
+
+SELECT REFERENCED_TABLE_NAME, ALLOW_INSERT, ALLOW_UPDATE, ALLOW_DELETE,
+       ALLOW_CHECK
+FROM INFORMATION_SCHEMA.JSON_DUALITY_VIEW_TABLES
+WHERE TABLE_SCHEMA = 'mysqldump_jdv' AND TABLE_NAME = 'dv1'
+ORDER BY REFERENCED_TABLE_NAME;
+
+SELECT REFERENCED_TABLE_NAME, JSON_KEY_NAME, ALLOW_UPDATE, ALLOW_CHECK
+FROM INFORMATION_SCHEMA.JSON_DUALITY_VIEW_COLUMNS
+WHERE TABLE_SCHEMA = 'mysqldump_jdv' AND TABLE_NAME = 'dv1'
+ORDER BY REFERENCED_TABLE_NAME, JSON_KEY_NAME;
+
+DROP DATABASE mysqldump_jdv;
+--remove_file $MYSQLTEST_VARDIR/tmp/mysqldump_jdv.sql
+
+# Restore the default for gtid_mode which is ON
+--source include/rpl/set_gtid_mode_on.inc

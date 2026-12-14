@@ -471,6 +471,11 @@ class ha_innopart : public ha_innobase,
 
   int cmp_ref(const uchar *ref1, const uchar *ref2) const override;
 
+  int bulk_load_end(THD *thd, void *load_ctx, bool is_error) override;
+
+  int bulk_load_preserve_auto_increment(
+      ulonglong auto_increment_value) override;
+
   int read_range_first(const key_range *start_key, const key_range *end_key,
                        bool eq_range_arg, bool sorted) override {
     return (Partition_helper::ph_read_range_first(start_key, end_key,
@@ -1163,6 +1168,13 @@ class ha_innopart : public ha_innobase,
   Returns statistics information of the table to the MySQL interpreter,
   in various fields of the handle object.
   @param[in]    flag            Flags for what to update and return.
+                                HA_STATUS_NO_LOCK is supported only for:
+                                ha_statistics::delete_length
+                                it is not supported for others like:
+                                ha_statistics::records
+                                But it will not lock for the duration of stats
+                                calculation. Only during copy to make sure
+                                stats are consistent.
   @param[in]    is_analyze      True if called from "::analyze()".
   @return       HA_ERR_* error code or 0. */
   int info_low(uint flag, bool is_analyze) override;
@@ -1170,5 +1182,11 @@ class ha_innopart : public ha_innobase,
   bool can_reuse_mysql_template() const override {
     return m_reuse_mysql_template;
   }
+  void info_low_table_stats(const dict_table_t *ib_table,
+                            ulint &stat_clustered_index_size,
+                            ulint &stat_sum_of_other_index_sizes,
+                            uint64_t &stat_n_rows) const;
+  void info_low_rec_per_key(const dict_table_t *ib_table, uint64_t max_rows,
+                            uint biggest_partition);
 };
 #endif /* ha_innopart_h */

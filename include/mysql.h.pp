@@ -23,6 +23,7 @@ enum enum_field_types {
   MYSQL_TYPE_DATETIME2,
   MYSQL_TYPE_TIME2,
   MYSQL_TYPE_TYPED_ARRAY,
+  MYSQL_TYPE_VECTOR = 242,
   MYSQL_TYPE_INVALID = 243,
   MYSQL_TYPE_BOOL = 244,
   MYSQL_TYPE_JSON = 245,
@@ -308,6 +309,7 @@ struct MYSQL_PLUGIN_VIO_INFO {
     MYSQL_VIO_MEMORY
   } protocol;
   int socket;
+  bool is_tls_established;
 };
 enum net_async_status {
   NET_ASYNC_COMPLETE = 0,
@@ -464,7 +466,10 @@ enum mysql_option {
   MYSQL_OPT_LOAD_DATA_LOCAL_DIR,
   MYSQL_OPT_USER_PASSWORD,
   MYSQL_OPT_SSL_SESSION_DATA,
-  MYSQL_OPT_TLS_SNI_SERVERNAME
+  MYSQL_OPT_TLS_SNI_SERVERNAME,
+  MYSQL_OPT_TLS_KEX,
+  MYSQL_OPT_FORCE_PQC,
+  MYSQL_OPT_USE_PQC_SIGN
 };
 struct st_mysql_options_extention;
 struct st_mysql_options {

@@ -29,9 +29,9 @@
 #include "my_config.h"
 
 #include <fcntl.h>
-#include <limits.h>
-#include <math.h>
 #include <sys/types.h>
+#include <climits>
+#include <cmath>
 
 #include "dig_vec.h"
 #include "my_alloc.h"
@@ -42,11 +42,11 @@
 #ifndef _WIN32
 #include <netdb.h>
 #endif
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <sys/stat.h>
-#include <time.h>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
 
 #include <algorithm>
 #include <vector>
@@ -590,7 +590,7 @@ static int default_local_infile_init(void **ptr, const char *filename,
 
 static int default_local_infile_read(void *ptr, char *buf, uint buf_len) {
   int count;
-  default_local_infile_data *data = (default_local_infile_data *)ptr;
+  auto *data = (default_local_infile_data *)ptr;
 
   if ((count = (int)my_read(data->fd, (uchar *)buf, buf_len, MYF(0))) < 0) {
     char errbuf[MYSYS_STRERROR_SIZE];
@@ -614,7 +614,7 @@ static int default_local_infile_read(void *ptr, char *buf, uint buf_len) {
 */
 
 static void default_local_infile_end(void *ptr) {
-  default_local_infile_data *data = (default_local_infile_data *)ptr;
+  auto *data = (default_local_infile_data *)ptr;
   if (data) /* If not error on open */
   {
     if (data->fd >= 0) my_close(data->fd, MYF(MY_WME));
@@ -638,7 +638,7 @@ static void default_local_infile_end(void *ptr) {
 
 static int default_local_infile_error(void *ptr, char *error_msg,
                                       uint error_msg_len) {
-  default_local_infile_data *data = (default_local_infile_data *)ptr;
+  auto *data = (default_local_infile_data *)ptr;
   if (data) /* If not error on open */
   {
     strmake(error_msg, data->error_msg, error_msg_len);
@@ -771,9 +771,9 @@ int STDCALL mysql_kill(MYSQL *mysql, ulong pid) {
     There is an analog of this failsafe in the server as we might see old
     libmysql connection to a new server as well as the other way around.
   */
-  if (pid & (~0xfffffffful)) return CR_INVALID_CONN_HANDLE;
+  if (pid & (~0xffffffffUL)) return CR_INVALID_CONN_HANDLE;
   int4store(buff, pid);
-  std::string kill_stmt = "KILL " + std::to_string(pid);
+  std::string const kill_stmt = "KILL " + std::to_string(pid);
   return mysql_real_query(mysql, kill_stmt.c_str(), kill_stmt.length());
 }
 
@@ -1136,6 +1136,79 @@ ulong STDCALL mysql_real_escape_string(MYSQL *mysql, char *to, const char *from,
   return (uint)mysql_real_escape_string_quote(mysql, to, from, length, '\'');
 }
 
+namespace {
+/*
+  Escape apostrophes by doubling them up
+
+  SYNOPSIS
+    escape_quotes_for_mysql()
+    charset_info        Charset of the strings
+    to                  Buffer for escaped string
+    to_length           Length of destination buffer, or 0
+    from                The string to escape
+    length              The length of the string to escape
+    quote               The quote the buffer will be escaped against
+
+  DESCRIPTION
+    This escapes the contents of a string by doubling up any character
+    specified by the quote parameter. This is used when the
+    NO_BACKSLASH_ESCAPES SQL_MODE is in effect on the server.
+
+  NOTE
+    To be consistent with escape_string_for_mysql(), to_length may be 0 to
+    mean "big enough"
+
+  RETURN VALUES
+    ~0          The escaped string did not fit in the to buffer, or a backtick-
+                quoted identifier contained an invalid multibyte character
+    >=0         The length of the escaped string
+*/
+
+size_t escape_quotes_for_mysql(CHARSET_INFO *charset_info, char *to,
+                               size_t to_length, const char *from,
+                               size_t length, char quote) {
+  char *to_start = to;
+  const char *end = nullptr;
+  const char *to_end = to_start + (to_length ? to_length - 1 : 2 * length);
+  bool overflow = false;
+  const bool use_mb_flag = use_mb(charset_info);
+  for (end = from + length; from < end; from++) {
+    int tmp_length = 0;
+    if (use_mb_flag && (tmp_length = my_ismbchar(charset_info, from, end))) {
+      if (to + tmp_length > to_end) {
+        overflow = true;
+        break;
+      }
+      while (tmp_length--) *to++ = *from++;
+      from--;
+      continue;
+    }
+    if (quote == '`' && use_mb_flag &&
+        my_ismb1st(charset_info, static_cast<unsigned char>(*from))) {
+      *to_start = 0;
+      return static_cast<size_t>(-1);
+    }
+    if (*from == quote) {
+      if (to + 2 > to_end) {
+        overflow = true;
+        break;
+      }
+      *to++ = quote;
+      *to++ = quote;
+    } else {
+      if (to + 1 > to_end) {
+        overflow = true;
+        break;
+      }
+      *to++ = *from;
+    }
+  }
+  *to = 0;
+  return overflow ? static_cast<size_t>(-1)
+                  : static_cast<size_t>(to - to_start);
+}
+}  // namespace
+
 /**
   Escapes special characters in a string for use in an SQL statement.
 
@@ -1145,6 +1218,7 @@ ulong STDCALL mysql_real_escape_string(MYSQL *mysql, char *to, const char *from,
   binary data.
 
   This function should be used for escaping identifiers and string parameters.
+  Backtick-quoted identifiers with invalid multibyte characters are rejected.
 
   @param [in] mysql   MySQL connection structure.
   @param [out] to     Escaped string output buffer.
@@ -1157,15 +1231,24 @@ ulong STDCALL mysql_real_escape_string(MYSQL *mysql, char *to, const char *from,
   @return Result value.
     @retval != (ulong)-1 Succeeded. Number of bytes written to the output
                          buffer without the '\0' character.
-    @retval (ulong)-1    Failed.
+    @retval (ulong)-1    Failed. Use mysql_error() to get error message.
 */
 
 ulong STDCALL mysql_real_escape_string_quote(MYSQL *mysql, char *to,
                                              const char *from, ulong length,
                                              char quote) {
-  if (quote == '`' || mysql->server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES)
-    return (uint)escape_quotes_for_mysql(mysql->charset, to, 0, from, length,
-                                         quote);
+  if (quote == '`' ||
+      mysql->server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES) {
+    const size_t escaped_length =
+        escape_quotes_for_mysql(mysql->charset, to, 0, from, length, quote);
+    if (escaped_length == static_cast<size_t>(-1)) {
+      set_mysql_extended_error(
+          mysql, CR_UNKNOWN_ERROR, unknown_sqlstate,
+          "Cannot escape an invalid multibyte character in an identifier");
+      return static_cast<ulong>(-1);
+    }
+    return static_cast<ulong>(escaped_length);
+  }
   return (uint)escape_string_for_mysql(mysql->charset, to, 0, from, length);
 }
 
@@ -1835,7 +1918,7 @@ static bool execute(MYSQL_STMT *stmt, char *packet, ulong length,
   DBUG_DUMP("packet", (uchar *)packet, length);
 
   int4store(buff, stmt->stmt_id); /* Send stmt id to server */
-  uchar flags = (uchar)stmt->flags;
+  auto flags = (uchar)stmt->flags;
 
   /*
     If the server supports query attributes raise the flag that we
@@ -1924,7 +2007,8 @@ static bool execute(MYSQL_STMT *stmt, char *packet, ulong length,
     */
     if (stmt->mysql) set_stmt_errmsg(stmt, net);
     return true;
-  } else if (mysql->status == MYSQL_STATUS_GET_RESULT)
+  }
+  if (mysql->status == MYSQL_STATUS_GET_RESULT)
     stmt->mysql->status = MYSQL_STATUS_STATEMENT_GET_RESULT;
   return false;
 }
@@ -1934,7 +2018,7 @@ int cli_stmt_execute(MYSQL_STMT *stmt) {
   MYSQL *mysql = stmt->mysql;
   const bool send_named_params =
       (mysql->server_capabilities & CLIENT_QUERY_ATTRIBUTES) != 0;
-  bool can_deal_with_flags =
+  bool const can_deal_with_flags =
       mysql->server_version && mysql_get_server_version(mysql) >= 80026;
   /*
     When the server can deal with flags properly we should send the 0 param
@@ -2952,7 +3036,7 @@ static bool read_binary_date(MYSQL_TIME *tm, uchar **pos) {
 
 static void fetch_string_with_conversion(MYSQL_BIND *param, char *value,
                                          size_t length) {
-  uchar *buffer = pointer_cast<uchar *>(param->buffer);
+  auto *buffer = pointer_cast<uchar *>(param->buffer);
   const char *endptr = value + length;
 
   /*
@@ -3001,7 +3085,7 @@ static void fetch_string_with_conversion(MYSQL_BIND *param, char *value,
       int err;
       const double data =
           my_strntod(&my_charset_latin1, value, length, &endptr, &err);
-      const float fdata = (float)data;
+      const auto fdata = (float)data;
       *param->error = (fdata != data) | (err != 0);
       floatstore(buffer, fdata);
       break;
@@ -3016,7 +3100,7 @@ static void fetch_string_with_conversion(MYSQL_BIND *param, char *value,
     }
     case MYSQL_TYPE_TIME: {
       MYSQL_TIME_STATUS status;
-      MYSQL_TIME *tm = (MYSQL_TIME *)buffer;
+      auto *tm = (MYSQL_TIME *)buffer;
       str_to_time(value, length, tm, &status);
       *param->error = (status.warnings != 0);
       break;
@@ -3025,8 +3109,8 @@ static void fetch_string_with_conversion(MYSQL_BIND *param, char *value,
     case MYSQL_TYPE_DATETIME:
     case MYSQL_TYPE_TIMESTAMP: {
       MYSQL_TIME_STATUS status;
-      MYSQL_TIME *tm = (MYSQL_TIME *)buffer;
-      (void)str_to_datetime(value, length, tm, TIME_FUZZY_DATE, &status);
+      auto *tm = (MYSQL_TIME *)buffer;
+      (void)str_to_datetime(value, length, tm, 0, &status);
       *param->error =
           (status.warnings != 0) && (param->buffer_type == MYSQL_TYPE_DATE &&
                                      tm->time_type != MYSQL_TIMESTAMP_DATE);
@@ -3036,6 +3120,7 @@ static void fetch_string_with_conversion(MYSQL_BIND *param, char *value,
     case MYSQL_TYPE_MEDIUM_BLOB:
     case MYSQL_TYPE_LONG_BLOB:
     case MYSQL_TYPE_BLOB:
+    case MYSQL_TYPE_VECTOR:
     case MYSQL_TYPE_DECIMAL:
     case MYSQL_TYPE_NEWDECIMAL:
     default: {
@@ -3077,7 +3162,7 @@ static inline Float convert_with_inexact_check(Int i, bool *is_inexact) {
     workaround Intel FPU executive precision feature.
     (See http://gcc.gnu.org/bugzilla/show_bug.cgi?id=323 for details)
    */
-  volatile Float f = static_cast<Float>(i);
+  volatile auto f = static_cast<Float>(i);
 
   // If i is positive, it is possible for it to have been rounded outside
   // Int's range. If so, converting back to check is undefined behavior,
@@ -3113,7 +3198,7 @@ static inline Float convert_with_inexact_check(Int i, bool *is_inexact) {
 
 static void fetch_long_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
                                        longlong value, bool is_unsigned) {
-  uchar *buffer = pointer_cast<uchar *>(param->buffer);
+  auto *buffer = pointer_cast<uchar *>(param->buffer);
 
   switch (param->buffer_type) {
     case MYSQL_TYPE_NULL: /* do nothing */
@@ -3165,15 +3250,14 @@ static void fetch_long_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
     case MYSQL_TYPE_TIMESTAMP:
     case MYSQL_TYPE_DATETIME: {
       int error;
-      value = number_to_datetime(value, (MYSQL_TIME *)buffer, TIME_FUZZY_DATE,
-                                 &error);
+      value = int_to_datetime(value, (MYSQL_TIME *)buffer, 0, &error);
       *param->error = (error != 0);
       break;
     }
     default: {
       uchar buff[22]; /* Enough for longlong */
-      uchar *end = (uchar *)longlong10_to_str(value, (char *)buff,
-                                              is_unsigned ? 10 : -10);
+      auto *end = (uchar *)longlong10_to_str(value, (char *)buff,
+                                             is_unsigned ? 10 : -10);
       /* Resort to string conversion which supports all typecodes */
       uint length = (uint)(end - buff);
 
@@ -3204,7 +3288,7 @@ static void fetch_long_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
 
 static void fetch_float_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
                                         double value, my_gcvt_arg_type type) {
-  uchar *buffer = pointer_cast<uchar *>(param->buffer);
+  auto *buffer = pointer_cast<uchar *>(param->buffer);
   const double val64 = (value < 0 ? -floor(-value) : floor(value));
 
   switch (param->buffer_type) {
@@ -3235,10 +3319,10 @@ static void fetch_float_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
           *param->error = true;
           break;
         }
-        const ushort data = (ushort)value;
+        const auto data = (ushort)value;
         shortstore(buffer, data);
       } else {
-        const short data = (short)value;
+        const auto data = (short)value;
         shortstore(buffer, data);
       }
       *param->error =
@@ -3251,10 +3335,10 @@ static void fetch_float_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
           *param->error = true;
           break;
         }
-        const uint32 data = (uint32)value;
+        const auto data = (uint32)value;
         longstore(buffer, data);
       } else {
-        const int32 data = (int32)value;
+        const auto data = (int32)value;
         longstore(buffer, data);
       }
       *param->error =
@@ -3267,10 +3351,10 @@ static void fetch_float_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
           *param->error = true;
           break;
         }
-        const ulonglong data = (ulonglong)value;
+        const auto data = (ulonglong)value;
         longlongstore(buffer, data);
       } else {
-        const longlong data = (longlong)value;
+        const auto data = (longlong)value;
         longlongstore(buffer, data);
       }
       *param->error =
@@ -3278,7 +3362,7 @@ static void fetch_float_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
                                        : (double)(*(longlong *)buffer));
       break;
     case MYSQL_TYPE_FLOAT: {
-      const float data = (float)value;
+      const auto data = (float)value;
       floatstore(buffer, data);
       *param->error = (*(float *)buffer) != value;
       break;
@@ -3359,7 +3443,7 @@ static void fetch_datetime_with_conversion(MYSQL_BIND *param,
     case MYSQL_TYPE_INT24:
     case MYSQL_TYPE_LONG:
     case MYSQL_TYPE_LONGLONG: {
-      const longlong value = (longlong)TIME_to_ulonglong(*my_time);
+      const auto value = (longlong)TIME_to_ulonglong(*my_time);
       fetch_long_with_conversion(param, field, value, true);
       break;
     }
@@ -3428,7 +3512,7 @@ static void fetch_result_with_conversion(MYSQL_BIND *param, MYSQL_FIELD *field,
       break;
     }
     case MYSQL_TYPE_LONGLONG: {
-      const longlong value = (longlong)sint8korr(*row);
+      const auto value = (longlong)sint8korr(*row);
       fetch_long_with_conversion(param, field, value,
                                  field->flags & UNSIGNED_FLAG);
       *row += 8;
@@ -3517,7 +3601,7 @@ static void fetch_result_tinyint(MYSQL_BIND *param, MYSQL_FIELD *field,
 static void fetch_result_short(MYSQL_BIND *param, MYSQL_FIELD *field,
                                uchar **row) {
   const bool field_is_unsigned = (field->flags & UNSIGNED_FLAG);
-  ushort data = (ushort)sint2korr(*row);
+  auto data = (ushort)sint2korr(*row);
   shortstore(pointer_cast<uchar *>(param->buffer), data);
   *param->error = param->is_unsigned != field_is_unsigned && data > INT_MAX16;
   *row += 2;
@@ -3527,7 +3611,7 @@ static void fetch_result_int32(MYSQL_BIND *param,
                                MYSQL_FIELD *field [[maybe_unused]],
                                uchar **row) {
   const bool field_is_unsigned = (field->flags & UNSIGNED_FLAG);
-  uint32 data = (uint32)sint4korr(*row);
+  auto data = (uint32)sint4korr(*row);
   longstore(pointer_cast<uchar *>(param->buffer), data);
   *param->error = param->is_unsigned != field_is_unsigned && data > INT_MAX32;
   *row += 4;
@@ -3537,7 +3621,7 @@ static void fetch_result_int64(MYSQL_BIND *param,
                                MYSQL_FIELD *field [[maybe_unused]],
                                uchar **row) {
   const bool field_is_unsigned = (field->flags & UNSIGNED_FLAG);
-  ulonglong data = (ulonglong)sint8korr(*row);
+  auto data = (ulonglong)sint8korr(*row);
   *param->error = param->is_unsigned != field_is_unsigned && data > LLONG_MAX;
   longlongstore(pointer_cast<uchar *>(param->buffer), data);
   *row += 8;
@@ -3546,7 +3630,7 @@ static void fetch_result_int64(MYSQL_BIND *param,
 static void fetch_result_float(MYSQL_BIND *param,
                                MYSQL_FIELD *field [[maybe_unused]],
                                uchar **row) {
-  float value = float4get(*row);
+  float const value = float4get(*row);
   floatstore(pointer_cast<uchar *>(param->buffer), value);
   *row += 4;
 }
@@ -3554,7 +3638,7 @@ static void fetch_result_float(MYSQL_BIND *param,
 static void fetch_result_double(MYSQL_BIND *param,
                                 MYSQL_FIELD *field [[maybe_unused]],
                                 uchar **row) {
-  double value = float8get(*row);
+  double const value = float8get(*row);
   doublestore(pointer_cast<uchar *>(param->buffer), value);
   *row += 8;
 }
@@ -3583,7 +3667,7 @@ static void fetch_result_datetime(MYSQL_BIND *param,
 static void fetch_result_bin(MYSQL_BIND *param,
                              MYSQL_FIELD *field [[maybe_unused]], uchar **row) {
   const ulong length = net_field_length(row);
-  ulong copy_length = std::min(length, param->buffer_length);
+  ulong const copy_length = std::min(length, param->buffer_length);
   memcpy(param->buffer, (char *)*row, copy_length);
   *param->length = length;
   *param->error = copy_length < length;
@@ -3593,7 +3677,7 @@ static void fetch_result_bin(MYSQL_BIND *param,
 static void fetch_result_str(MYSQL_BIND *param,
                              MYSQL_FIELD *field [[maybe_unused]], uchar **row) {
   const ulong length = net_field_length(row);
-  ulong copy_length = std::min(length, param->buffer_length);
+  ulong const copy_length = std::min(length, param->buffer_length);
   memcpy(param->buffer, (char *)*row, copy_length);
   /* Add an end null if there is room in the buffer */
   if (copy_length != param->buffer_length)
@@ -3654,10 +3738,10 @@ static bool is_binary_compatible(enum enum_field_types type1,
       range2[] = {MYSQL_TYPE_INT24, MYSQL_TYPE_LONG, MYSQL_TYPE_NULL},
       range3[] = {MYSQL_TYPE_DATETIME, MYSQL_TYPE_TIMESTAMP, MYSQL_TYPE_NULL},
       range4[] = {
-          MYSQL_TYPE_ENUM,        MYSQL_TYPE_SET,       MYSQL_TYPE_TINY_BLOB,
-          MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_BLOB,
-          MYSQL_TYPE_VAR_STRING,  MYSQL_TYPE_STRING,    MYSQL_TYPE_GEOMETRY,
-          MYSQL_TYPE_DECIMAL,     MYSQL_TYPE_NULL};
+          MYSQL_TYPE_ENUM,        MYSQL_TYPE_SET,        MYSQL_TYPE_TINY_BLOB,
+          MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_LONG_BLOB,  MYSQL_TYPE_BLOB,
+          MYSQL_TYPE_VECTOR,      MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_STRING,
+          MYSQL_TYPE_GEOMETRY,    MYSQL_TYPE_DECIMAL,    MYSQL_TYPE_NULL};
   static const enum enum_field_types *range_list[] = {range1, range2, range3,
                                                       range4},
                                      **range_list_end =
@@ -3758,6 +3842,7 @@ static bool setup_one_fetch_function(MYSQL_BIND *param, MYSQL_FIELD *field) {
     case MYSQL_TYPE_MEDIUM_BLOB:
     case MYSQL_TYPE_LONG_BLOB:
     case MYSQL_TYPE_BLOB:
+    case MYSQL_TYPE_VECTOR:
     case MYSQL_TYPE_BIT:
       assert(param->buffer_length != 0);
       param->fetch_result = fetch_result_bin;
@@ -3837,6 +3922,7 @@ static bool setup_one_fetch_function(MYSQL_BIND *param, MYSQL_FIELD *field) {
     case MYSQL_TYPE_MEDIUM_BLOB:
     case MYSQL_TYPE_LONG_BLOB:
     case MYSQL_TYPE_BLOB:
+    case MYSQL_TYPE_VECTOR:
     case MYSQL_TYPE_VAR_STRING:
     case MYSQL_TYPE_STRING:
     case MYSQL_TYPE_BIT:
@@ -4182,7 +4268,7 @@ static void stmt_update_metadata(MYSQL_STMT *stmt, MYSQL_ROWS *data) {
   MYSQL_BIND *my_bind, *end;
   MYSQL_FIELD *field;
   uchar *null_ptr, bit;
-  uchar *row = (uchar *)data->data;
+  auto *row = (uchar *)data->data;
 #ifndef NDEBUG
   uchar *row_end = row + data->length;
 #endif
@@ -4582,9 +4668,8 @@ net_async_status STDCALL mysql_next_result_nonblocking(MYSQL *mysql) {
   if (mysql->server_status & SERVER_MORE_RESULTS_EXISTS) {
     status = (*mysql->methods->next_result_nonblocking)(mysql);
     return status;
-  } else {
-    MYSQL_TRACE_STAGE(mysql, READY_FOR_COMMAND);
   }
+  MYSQL_TRACE_STAGE(mysql, READY_FOR_COMMAND);
 
   return NET_ASYNC_COMPLETE_NO_MORE_RESULTS; /* No more results */
 }

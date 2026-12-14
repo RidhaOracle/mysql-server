@@ -23,8 +23,56 @@
 
 DISABLE_MISSING_PROFILE_WARNING()
 
+SET(MY_SYSTEM_SOURCES
+  my_system.cc
+  my_system_api/my_system_api_common.cc
+)
+
+IF(UNIX)
+  LIST(APPEND MY_SYSTEM_SOURCES
+    my_system_api/my_system_api_cgroup.cc)
+ENDIF()
+
+LIST(APPEND MY_SYSTEM_SOURCES
+  system_info.cc)
+
+IF(LINUX)
+  LIST(APPEND MY_SYSTEM_SOURCES
+    my_system_api/my_system_api_linux.cc
+    my_system_api/system_info_linux_procfs.cc
+    my_system_api/system_info_linux.cc)
+ELSEIF(APPLE)
+  LIST(APPEND MY_SYSTEM_SOURCES
+    my_system_api/my_system_api_macos.cc
+    my_system_api/system_info_macos.cc)
+ELSEIF(FREEBSD)
+  LIST(APPEND MY_SYSTEM_SOURCES
+    my_system_api/my_system_api_freebsd.cc
+    my_system_api/system_info_unsupported.cc)
+ELSEIF(WIN32)
+  LIST(APPEND MY_SYSTEM_SOURCES
+    my_system_api/my_system_api_win.cc
+    my_system_api/system_info_unsupported.cc)
+ELSE()
+  LIST(APPEND MY_SYSTEM_SOURCES
+    my_system_api/system_info_unsupported.cc)
+ENDIF()
+
 ADD_LIBRARY(library_mysys STATIC
   my_memory.cc
   my_hex_tools.cc
   my_base64_encode.cc
+  option_tracker_usage.cc
+  ${MY_SYSTEM_SOURCES}
 )
+ADD_DEPENDENCIES(library_mysys GenError)
+
+IF(UNIX)
+  TARGET_COMPILE_OPTIONS(library_mysys PRIVATE "-fvisibility=hidden")
+ENDIF()
+
+# Use default value for -ftls-model which is global-dynamic with -fPIC
+REMOVE_CMAKE_COMPILER_FLAGS(CMAKE_C_FLAGS "-ftls-model=initial-exec")
+REMOVE_CMAKE_COMPILER_FLAGS(CMAKE_CXX_FLAGS "-ftls-model=initial-exec")
+
+TARGET_LINK_LIBRARIES(library_mysys rapidjson)

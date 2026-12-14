@@ -37,7 +37,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA */
 #include "my_sys.h"
 #include "mysql/com_data.h"
 #include "mysql/components/services/bits/mle_time_bits.h"
-#include "mysql/components/services/bits/stored_program_bits.h"  // stored_program_argument_type
+#include "mysql/components/services/bits/stored_program_bits.h"  // MYSQL_SP_ARG_TYPE_*
 #include "mysql/components/services/defs/mysql_string_defs.h"
 #include "mysql/components/services/mysql_statement_service.h"
 #include "mysql_time.h"
@@ -89,7 +89,13 @@ DEFINE_BOOL_METHOD(mysql_stmt_metadata_imp::param_count,
   return MYSQL_SUCCESS;
 }
 
-auto enum_field_type_to_int(enum_field_types field_type) -> uint64_t {
+/**
+  Convert raw MYSQL_TYPE_* plus field flags to the legacy statement service
+  MYSQL_SP_ARG_TYPE_* domain. MYSQL_TYPE_STRING needs flags to distinguish CHAR
+  from ENUM and SET.
+*/
+static auto enum_field_type_to_sp_arg_type(enum_field_types field_type,
+                                           uint flags) -> uint64_t {
   switch (field_type) {
     case MYSQL_TYPE_DECIMAL:
       return MYSQL_SP_ARG_TYPE_DECIMAL;
@@ -156,9 +162,16 @@ auto enum_field_type_to_int(enum_field_types field_type) -> uint64_t {
     case MYSQL_TYPE_VAR_STRING:
       return MYSQL_SP_ARG_TYPE_VAR_STRING;
     case MYSQL_TYPE_STRING:
-      return MYSQL_SP_ARG_TYPE_STRING;
+      if (flags & SET_FLAG)
+        return MYSQL_SP_ARG_TYPE_SET;
+      else if (flags & ENUM_FLAG)
+        return MYSQL_SP_ARG_TYPE_ENUM;
+      else
+        return MYSQL_SP_ARG_TYPE_STRING;
     case MYSQL_TYPE_GEOMETRY:
       return MYSQL_SP_ARG_TYPE_GEOMETRY;
+    case MYSQL_TYPE_VECTOR:
+      return MYSQL_SP_ARG_TYPE_VECTOR;
     default:
       return MYSQL_SP_ARG_TYPE_INVALID;
   }
@@ -180,13 +193,21 @@ DEFINE_BOOL_METHOD(mysql_stmt_metadata_imp::param_metadata,
     *static_cast<bool *>(data) = param->null_value;
     return MYSQL_SUCCESS;
   } else if (strcmp(metadata, "type") == 0) {
-    *static_cast<uint64_t *>(data) = enum_field_type_to_int(param->data_type());
+    auto const sp_arg_type =
+        enum_field_type_to_sp_arg_type(param->data_type(), 0);
+    assert(sp_arg_type != MYSQL_SP_ARG_TYPE_INVALID);
+    *static_cast<uint64_t *>(data) = sp_arg_type;
     return MYSQL_SUCCESS;
   } else if (strcmp(metadata, "is_unsigned") == 0) {
     *static_cast<bool *>(data) = param->unsigned_flag;
     return MYSQL_SUCCESS;
+  } else if (strcmp(metadata, "charset") == 0) {
+    *static_cast<const char **>(data) = param->collation.collation->csname;
+    return MYSQL_SUCCESS;
+  } else if (strcmp(metadata, "max_byte_length") == 0) {
+    *static_cast<size_t *>(data) = param->max_length;
+    return MYSQL_SUCCESS;
   }
-
   return MYSQL_FAILURE;
 }
 
@@ -219,7 +240,11 @@ MYSQL_TIME convert_to_mysql_time(const mle_time &value) {
   return result;
 }
 
-auto int_to_enum_field_type(uint64_t type) -> std::optional<enum_field_types> {
+/**
+  Convert bind_param()'s MYSQL_SP_ARG_TYPE_* input to raw enum_field_types.
+*/
+static auto sp_arg_type_to_enum_field_type(uint64_t type)
+    -> std::optional<enum_field_types> {
   switch (type) {
     case MYSQL_SP_ARG_TYPE_DECIMAL:
       return enum_field_types::MYSQL_TYPE_DECIMAL;
@@ -289,12 +314,19 @@ auto int_to_enum_field_type(uint64_t type) -> std::optional<enum_field_types> {
       return enum_field_types::MYSQL_TYPE_STRING;
     case MYSQL_SP_ARG_TYPE_GEOMETRY:
       return enum_field_types::MYSQL_TYPE_GEOMETRY;
+    case MYSQL_SP_ARG_TYPE_VECTOR:
+      return enum_field_types::MYSQL_TYPE_VECTOR;
     default:
       return {};
   }
 }
 
-auto is_temporal_type(uint64_t type) -> bool {
+static auto is_valid_sp_arg_type(uint64_t type) -> bool {
+  return type != MYSQL_SP_ARG_TYPE_INVALID &&
+         sp_arg_type_to_enum_field_type(type).has_value();
+}
+
+static auto is_temporal_sp_arg_type(uint64_t type) -> bool {
   switch (type) {
     case MYSQL_SP_ARG_TYPE_TIMESTAMP:
       return true;
@@ -328,19 +360,19 @@ DEFINE_BOOL_METHOD(mysql_stmt_bind_imp::bind_param,
 
   auto *prepared_statement =
       static_cast<Prepared_statement_handle *>(statement);
-  bool is_temporal = is_temporal_type(type);
-  auto field_type = int_to_enum_field_type(type);
-  if (!field_type) return MYSQL_FAILURE;
+  if (!is_valid_sp_arg_type(type)) return MYSQL_FAILURE;
+  auto mysql_field_type = sp_arg_type_to_enum_field_type(type);
 
+  bool is_temporal = is_temporal_sp_arg_type(type);
   if (is_temporal && !is_null) {
     auto temporal_data = MYSQL_TIME{};
     temporal_data = convert_to_mysql_time(*static_cast<const mle_time *>(data));
     return prepared_statement->set_parameter(
-        index, is_null, *field_type, is_unsigned, &temporal_data,
+        index, is_null, *mysql_field_type, is_unsigned, &temporal_data,
         sizeof(temporal_data), name, name_length);
   }
 
-  if (prepared_statement->set_parameter(index, is_null, *field_type,
+  if (prepared_statement->set_parameter(index, is_null, *mysql_field_type,
                                         is_unsigned, data, data_length, name,
                                         name_length))
     return MYSQL_FAILURE;
@@ -608,6 +640,8 @@ DEFINE_BOOL_METHOD(mysql_stmt_resultset_metadata_imp::field_info,
         get_collation_name(column->charsetnr);
   } else if (strcmp(name, "flags") == 0) {
     *reinterpret_cast<uint *>(value) = column->flags;
+  } else if (strcmp(name, "length") == 0) {
+    *reinterpret_cast<ulong *>(value) = column->length;
   } else if (strcmp(name, "decimals") == 0) {
     *reinterpret_cast<uint *>(value) = column->decimals;
   } else if (strcmp(name, "is_unsigned") == 0) {
@@ -616,12 +650,24 @@ DEFINE_BOOL_METHOD(mysql_stmt_resultset_metadata_imp::field_info,
     *reinterpret_cast<bool *>(value) = column->flags & ZEROFILL_FLAG;
   } else if (strcmp(name, "col_name") == 0) {
     *reinterpret_cast<char const **>(value) = column->column_name;
+  } else if (strcmp(name, "mysql_type") == 0) {
+    // Raw type copied from Send_field::type. ENUM and SET may be reported as
+    // MYSQL_TYPE_STRING here, their logical type is stored in flags
+    auto const sp_arg_type =
+        enum_field_type_to_sp_arg_type(column->type, column->flags);
+    assert(sp_arg_type != MYSQL_SP_ARG_TYPE_INVALID);
+    if (sp_arg_type == MYSQL_SP_ARG_TYPE_INVALID) return MYSQL_FAILURE;
+    *reinterpret_cast<mysql_field_type_t *>(value) =
+        static_cast<mysql_field_type_t>(column->type);
   } else if (strcmp(name, "type") == 0) {
-    auto enum_type = enum_field_type_to_int(column->type);
-    if (enum_type == MYSQL_SP_ARG_TYPE_INVALID) return MYSQL_FAILURE;
-    *reinterpret_cast<uint64_t *>(value) = enum_type;
+    // Legacy service type. Unlike "mysql_type", this maps MYSQL_TYPE_STRING
+    // plus ENUM_FLAG/SET_FLAG to MYSQL_SP_ARG_TYPE_ENUM/SET.
+    auto sp_arg_type =
+        enum_field_type_to_sp_arg_type(column->type, column->flags);
+    assert(sp_arg_type != MYSQL_SP_ARG_TYPE_INVALID);
+    if (sp_arg_type == MYSQL_SP_ARG_TYPE_INVALID) return MYSQL_FAILURE;
+    *reinterpret_cast<uint64_t *>(value) = sp_arg_type;
   } else {
-    assert(false);
     return MYSQL_FAILURE;
   }
   return MYSQL_SUCCESS;
@@ -645,9 +691,8 @@ DEFINE_BOOL_METHOD(mysql_stmt_diagnostics_imp::error,
       reinterpret_cast<Service_statement *>(resource_handle)->stmt;
   if (statement == nullptr) return MYSQL_FAILURE;
   if (!statement->is_error()) return MYSQL_FAILURE;
-
-  *error_message = {statement->get_last_error(),
-                    strlen(statement->get_last_error())};
+  auto last_error = statement->get_last_error();
+  *error_message = {last_error.str, last_error.length};
   return MYSQL_SUCCESS;
 }
 
@@ -658,9 +703,8 @@ DEFINE_BOOL_METHOD(mysql_stmt_diagnostics_imp::sqlstate,
       reinterpret_cast<Service_statement *>(resource_handle)->stmt;
   if (statement == nullptr) return MYSQL_FAILURE;
   if (!statement->is_error()) return MYSQL_FAILURE;
-
-  *sqlstate_error_message = {statement->get_mysql_state(),
-                             strlen(statement->get_mysql_state())};
+  auto state = statement->get_mysql_state();
+  *sqlstate_error_message = {state.str, state.length};
   return MYSQL_SUCCESS;
 }
 
@@ -739,7 +783,7 @@ DEFINE_BOOL_METHOD(mysql_stmt_diagnostics_imp::warning_message,
   auto *warn = reinterpret_cast<Warning *>(warning);
   if (warn == nullptr) return MYSQL_FAILURE;
 
-  *error_message = {warn->m_message, strlen(warn->m_message)};
+  *error_message = {warn->m_message.str, warn->m_message.length};
   return MYSQL_SUCCESS;
 }
 
@@ -851,10 +895,19 @@ DEFINE_BOOL_METHOD(mysql_stmt_get_string_imp::get,
   if (row == nullptr) return MYSQL_FAILURE;
   auto *column = row->get_column(column_index);
   if (column == nullptr) return MYSQL_FAILURE;
-
-  auto *value = std::get_if<char *>(column);
-  if (value != nullptr) {
-    *data = {*value, strlen(*value)};
+  if (std::holds_alternative<LEX_CSTRING>(*column)) {
+    auto &value = std::get<LEX_CSTRING>(*column);
+    *data = {value.str, value.length};
+    *is_null = false;
+  } else if (std::holds_alternative<decimal *>(*column)) {
+    auto value = std::get<decimal *>(*column);
+    THD *thd = current_thd;
+    char *buf = static_cast<char *>(thd->alloc(DECIMAL_MAX_STR_LENGTH));
+    String *str = new (thd->mem_root)
+        String(buf, DECIMAL_MAX_STR_LENGTH, &my_charset_numeric);
+    auto rc = my_decimal2string(E_DEC_FATAL_ERROR, &value->decimal, str);
+    if (rc) return MYSQL_FAILURE;
+    *data = {str->ptr(), str->length()};
     *is_null = false;
   } else {
     *is_null = true;

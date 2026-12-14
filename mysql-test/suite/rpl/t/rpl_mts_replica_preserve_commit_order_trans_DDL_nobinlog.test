@@ -28,6 +28,14 @@
 #
 # 6. Cleanup.
 
+# This test is MTA specifc and causes a deadlock in CSA. It modifies
+# parallel indexes so that DDL runs in parallel with MDLs, but
+# it may happen that MDL will be scheduled before DDL and block it -
+# there are only 2 workers.
+# RPCO is enabled, therefore, applier won't be able to proceed.
+# In MTA we have a guarantee that DDL starts before MDL, therefore in this
+# case MTA will avoid the deadlock.
+--source include/have_mta.inc
 --source include/have_debug.inc
 --source include/have_debug_sync.inc
 
@@ -72,7 +80,6 @@ DROP TABLE t2;
 --source include/rpl/sync_to_replica.inc
 --source include/rpl/stop_replica.inc
 
-SET GLOBAL replica_parallel_type= @save_replica_parallel_type;
 --disable_warnings
 SET GLOBAL replica_parallel_workers= @save_replica_parallel_workers;
 --enable_warnings

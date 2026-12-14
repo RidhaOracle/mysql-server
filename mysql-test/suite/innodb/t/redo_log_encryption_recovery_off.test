@@ -1,7 +1,7 @@
 ################################################################################
 #
-# Verify that an encrypted partial redo block remains encrypted while crash
-# recovery generates new redo using the configured plaintext mode.
+# Verify that an encrypted partial redo block remains encrypted while a
+# post-recovery change-buffer merge generates redo in plaintext mode.
 #
 ################################################################################
 

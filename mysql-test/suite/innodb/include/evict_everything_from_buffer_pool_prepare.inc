@@ -6,9 +6,9 @@
 #
 
 -- disable_warnings
-DROP TABLE IF EXISTS _big;
+DROP TEMPORARY TABLE IF EXISTS _big;
 -- enable_warnings
-CREATE TABLE _big (a TEXT) ENGINE=INNODB;
+CREATE TEMPORARY TABLE _big (a TEXT) ENGINE=INNODB;
 -- let $bp_size = `SELECT @@innodb_buffer_pool_size`
 -- let $table_size = `SELECT ROUND($bp_size * 2.0)`
 -- let $row_size = 1024
@@ -21,7 +21,6 @@ while ($i)
 }
 COMMIT;
 
-# Keep the table open after population. Some tests scan it while another thread
-# is paused inside InnoDB with dictionary state held; opening _big at that point
-# can block before eviction reaches the buffer pool.
-LOCK TABLES _big READ;
+# Keep the temporary table attached to this connection after population. Some
+# tests scan it while another thread is paused inside InnoDB with dictionary
+# state held, when opening a normal table could block before eviction starts.

@@ -546,7 +546,6 @@ call mtr.add_suppression("\\[Warning\\] .*MY-\\d+.* Missing .ibd file for table 
 call mtr.add_suppression("\\[Warning\\] .*MY-\\d+.* Cannot calculate statistics for table .*");
 call mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* Operating system error number 2 in a file operation.");
 call mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* The error means the system cannot find the path specified.");
-call mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* Cannot open datafile for read-only:");
 CREATE TABLE t1(c1 INT,c2 CHAR(1)) PARTITION BY KEY(c1) PARTITIONS 4;
 ALTER TABLE t1 DISCARD PARTITION p3 TABLESPACE;
 ANALYZE TABLE t1;
@@ -559,7 +558,7 @@ TABLE_ROWS
 0
 ALTER TABLE t1 DISCARD PARTITION p1 TABLESPACE;
 Warnings:
-Warning	1814	InnoDB: Tablespace has been discarded for table 't1'
+Warning	1814	InnoDB: Tablespace is discarded for table, 't1'
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	Warning	InnoDB: Trying to get the free space for partition `test`.`t1` /* Partition `p1` */ but its tablespace has been discarded or the .ibd file is missing. Setting the free space of the partition to zero.
@@ -572,8 +571,8 @@ TABLE_ROWS
 0
 ALTER TABLE t1 DISCARD PARTITION p2 TABLESPACE;
 Warnings:
-Warning	1814	InnoDB: Tablespace has been discarded for table 't1'
-Warning	1814	InnoDB: Tablespace has been discarded for table 't1'
+Warning	1814	InnoDB: Tablespace is discarded for table, 't1'
+Warning	1814	InnoDB: Tablespace is discarded for table, 't1'
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	Warning	InnoDB: Trying to get the free space for partition `test`.`t1` /* Partition `p1` */ but its tablespace has been discarded or the .ibd file is missing. Setting the free space of the partition to zero.
@@ -588,9 +587,9 @@ TABLE_ROWS
 0
 ALTER TABLE t1 DISCARD PARTITION p0 TABLESPACE;
 Warnings:
-Warning	1814	InnoDB: Tablespace has been discarded for table 't1'
-Warning	1814	InnoDB: Tablespace has been discarded for table 't1'
-Warning	1814	InnoDB: Tablespace has been discarded for table 't1'
+Warning	1814	InnoDB: Tablespace is discarded for table, 't1'
+Warning	1814	InnoDB: Tablespace is discarded for table, 't1'
+Warning	1814	InnoDB: Tablespace is discarded for table, 't1'
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	Warning	InnoDB: Trying to get the free space for partition `test`.`t1` /* Partition `p0` */ but its tablespace has been discarded or the .ibd file is missing. Setting the free space of the partition to zero.
@@ -702,6 +701,6 @@ DROP TABLE t1;
 CREATE TABLE t1(col1 INT AS(1), KEY(col1))
 ENGINE=INNODB
 PARTITION BY KEY(col1) PARTITIONS 2;
-SELECT * FROM t1 WHERE sha(uuid_short());
+SELECT * FROM t1 WHERE sha2(uuid_short(),256);
 col1
 DROP TABLE t1;

@@ -26,11 +26,14 @@
 #include <sstream>
 
 #include <mysql/components/services/log_builtins.h>
+#include <mysql/components/services/mysql_timestamp.h>
 #include <mysql/service_rpl_transaction_write_set.h>
+#include "include/dh_ecdh_config.h"
 #include "mutex_lock.h"
 #include "my_dbug.h"
 #include "my_inttypes.h"
 #include "my_io.h"
+#include "mysqld_error.h"
 #include "plugin/group_replication/include/autorejoin.h"
 #include "plugin/group_replication/include/consistency_manager.h"
 #include "plugin/group_replication/include/gcs_mysql_network_provider.h"
@@ -38,17 +41,21 @@
 #include "plugin/group_replication/include/observer_server_actions.h"
 #include "plugin/group_replication/include/observer_server_state.h"
 #include "plugin/group_replication/include/observer_trans.h"
+#include "plugin/group_replication/include/opt_tracker.h"
 #include "plugin/group_replication/include/perfschema/pfs.h"
 #include "plugin/group_replication/include/pipeline_stats.h"
 #include "plugin/group_replication/include/plugin.h"
 #include "plugin/group_replication/include/plugin_handlers/consensus_leaders_handler.h"
 #include "plugin/group_replication/include/plugin_handlers/member_actions_handler.h"
 #include "plugin/group_replication/include/plugin_handlers/metrics_handler.h"
+#include "plugin/group_replication/include/plugin_handlers/primary_election_most_uptodate.h"
 #include "plugin/group_replication/include/plugin_handlers/recovery_metadata.h"
 #include "plugin/group_replication/include/plugin_observers/recovery_metadata_observer.h"
 #include "plugin/group_replication/include/plugin_status_variables.h"
 #include "plugin/group_replication/include/plugin_variables.h"
 #include "plugin/group_replication/include/plugin_variables/recovery_endpoints.h"
+#include "plugin/group_replication/include/services/flow_control/get_metrics.h"
+#include "plugin/group_replication/include/services/management/management.h"
 #include "plugin/group_replication/include/services/message_service/message_service.h"
 #include "plugin/group_replication/include/services/status_service/status_service.h"
 #include "plugin/group_replication/include/sql_service/sql_service_interface.h"
@@ -56,6 +63,7 @@
 #include "plugin/group_replication/include/udf/udf_registration.h"
 #include "plugin/group_replication/include/udf/udf_utils.h"
 #include "string_with_len.h"
+#include "violite.h"
 
 #ifndef NDEBUG
 #include "plugin/group_replication/include/services/notification/impl/gms_listener_test.h"
@@ -159,6 +167,9 @@ Compatibility_module *compatibility_mgr = nullptr;
 SERVICE_TYPE_NO_CONST(mysql_runtime_error) *mysql_runtime_error_service =
     nullptr;
 
+/* Timestamp service */
+SERVICE_TYPE_NO_CONST(mysql_timestamp) *mysql_timestamp_service = nullptr;
+
 Consensus_leaders_handler *consensus_leaders_handler = nullptr;
 Recovery_metadata_observer *recovery_metadata_observer = nullptr;
 
@@ -221,8 +232,8 @@ static void check_deprecated_variables() {
   MYSQL_THD thd = lv.plugin_is_auto_starting_on_install ? nullptr : current_thd;
   if (static_cast<enum_transport_protocol>(ov.communication_stack_var) !=
       MYSQL_PROTOCOL) {
-    push_deprecated_warn(thd, "group_replication_communication_stack=XCOM",
-                         "group_replication_communication_stack=MYSQL");
+    push_deprecated_warn_no_replacement(
+        thd, "group_replication_communication_stack");
   }
   if (ov.ip_allowlist_var != nullptr &&
       strcmp(ov.ip_allowlist_var, "AUTOMATIC")) {
@@ -232,10 +243,6 @@ static void check_deprecated_variables() {
       strcmp(ov.view_change_uuid_var, "AUTOMATIC")) {
     push_deprecated_warn_no_replacement(thd,
                                         "group_replication_view_change_uuid");
-  }
-  if (ov.allow_local_lower_version_join_var) {
-    push_deprecated_warn_no_replacement(
-        thd, "group_replication_allow_local_lower_version_join");
   }
 }
 
@@ -383,11 +390,21 @@ uint get_number_of_autorejoin_tries() { return ov.autorejoin_tries_var; }
 
 ulonglong get_rejoin_timeout() { return lv.rejoin_timeout; }
 
+bool get_group_replication_force_pqc_var() { return ov.force_pqc_var; }
+
+bool get_group_replication_use_pqc_sign_var() { return ov.use_pqc_sign_var; }
+
+const char *get_group_replication_tls_kex_var() { return ov.tls_kex_var; }
+
 bool get_allow_single_leader() {
   if (lv.allow_single_leader_latch.first)
     return lv.allow_single_leader_latch.second;
   else
     return ov.allow_single_leader_var;
+}
+
+bool get_component_primary_election_enabled() {
+  return Primary_election_most_update::is_enabled();
 }
 
 /**
@@ -695,6 +712,17 @@ int plugin_group_replication_start(char **error_message) {
   // Reset the coordinator in case there was a previous stop.
   group_action_coordinator->reset_coordinator_process();
 
+  /*
+    Reset start time before join the group to avoid that the
+    eviction service sees a old start time.
+  */
+  GR_start_time_maintain::reset_start_time();
+
+  /*
+    Reset most uptodate component variables when member join group.
+   */
+  Primary_election_most_update::update_status(0, 0);
+
   // GR delayed initialization.
   if (!server_engine_initialized()) {
     lv.wait_on_engine_initialization = true;
@@ -800,7 +828,7 @@ int initialize_plugin_and_join(
    deadlock issues.
   */
   if (!lv.plugin_is_auto_starting_on_install) {
-    if (enable_server_read_mode()) {
+    if (enable_server_read_mode("(GR) start")) {
       /* purecov: begin inspected */
       error = 1;
       LogPluginErr(ERROR_LEVEL,
@@ -886,7 +914,20 @@ int initialize_plugin_and_join(
   lv.group_replication_running = true;
   lv.plugin_is_stopping = false;
   log_primary_member_details();
+  track_group_replication_enabled(true);
 
+  // When member join with option ON and group have option OFF throw an warning
+  // to alert DBA possible mismatch on configuration
+  if (local_member_info != nullptr) {
+    bool group_enabled =
+        group_member_mgr
+            ->is_group_replication_elect_prefers_most_updated_enabled();
+    if (local_member_info->get_component_primary_election_enabled() &&
+        group_enabled == false) {
+      LogPluginErr(WARNING_LEVEL,
+                   ER_GRP_PREFER_MOST_UPDATED_CONFIG_DIFFER_ON_FAILOVER);
+    }
+  }
 err:
 
   if (error) {
@@ -1031,7 +1072,8 @@ int configure_group_member_manager() {
         ov.enforce_update_everywhere_checks_var, ov.member_weight_var,
         lv.gr_lower_case_table_names, lv.gr_default_table_encryption,
         ov.advertise_recovery_endpoints_var, ov.view_change_uuid_var,
-        get_allow_single_leader(), ov.preemptive_garbage_collection_var);
+        get_allow_single_leader(), ov.preemptive_garbage_collection_var,
+        get_component_primary_election_enabled());
   } else {
     local_member_info = new Group_member_info(
         hostname, port, uuid, write_set_extraction_algorithm,
@@ -1041,7 +1083,8 @@ int configure_group_member_manager() {
         ov.enforce_update_everywhere_checks_var, ov.member_weight_var,
         lv.gr_lower_case_table_names, lv.gr_default_table_encryption,
         ov.advertise_recovery_endpoints_var, ov.view_change_uuid_var,
-        get_allow_single_leader(), ov.preemptive_garbage_collection_var);
+        get_allow_single_leader(), ov.preemptive_garbage_collection_var,
+        get_component_primary_election_enabled());
   }
 
 #ifndef NDEBUG
@@ -1351,7 +1394,7 @@ int plugin_group_replication_stop(char **error_message) {
   // Enable super_read_only.
   if (!lv.server_shutdown_status && !lv.plugin_is_being_uninstalled &&
       server_engine_initialized()) {
-    if (enable_server_read_mode()) {
+    if (enable_server_read_mode("(GR) leave group")) {
       /* purecov: begin inspected */
       LogPluginErr(ERROR_LEVEL,
                    ER_GRP_RPL_FAILED_TO_ENABLE_READ_ONLY_MODE_ON_SHUTDOWN);
@@ -1382,6 +1425,7 @@ int plugin_group_replication_stop(char **error_message) {
   if (!error && lv.recovery_timeout_issue_on_stop)
     error = GROUP_REPLICATION_STOP_WITH_RECOVERY_TIMEOUT;
 
+  track_group_replication_enabled(false);
   LogPluginErr(SYSTEM_LEVEL, ER_GRP_RPL_IS_STOPPED);
   return error;
 }
@@ -1876,6 +1920,17 @@ bool attempt_rejoin() {
   if (initialize_plugin_modules(modules_mask)) goto end;
 
   /*
+    Reset start time before join the group to avoid that the
+    eviction service sees a old start time.
+  */
+  GR_start_time_maintain::reset_start_time();
+
+  /*
+    Reset most uptodate component variables when member join group.
+   */
+  Primary_election_most_update::update_status(0, 0);
+
+  /*
     Finally we attempt the join itself.
   */
   DBUG_EXECUTE_IF("group_replication_fail_rejoin", goto end;);
@@ -2029,6 +2084,8 @@ bool server_services_references_initialize() {
   return error;
 }
 
+static void adjust_startup_group_replication_force_pqc_for_tls_version();
+
 int plugin_group_replication_init(MYSQL_PLUGIN plugin_info) {
   // Initialize plugin local variables.
   lv.init();
@@ -2048,6 +2105,14 @@ int plugin_group_replication_init(MYSQL_PLUGIN plugin_info) {
   mysql_runtime_error_service =
       reinterpret_cast<SERVICE_TYPE_NO_CONST(mysql_runtime_error) *>(
           h_mysql_runtime_error_service);
+
+  // Initialize timestamp service.
+  my_h_service h_mysql_timestamp_service = nullptr;
+  if (lv.reg_srv->acquire("mysql_timestamp", &h_mysql_timestamp_service))
+    return 1; /* purecov: inspected */
+  mysql_timestamp_service =
+      reinterpret_cast<SERVICE_TYPE_NO_CONST(mysql_timestamp) *>(
+          h_mysql_timestamp_service);
 
   /*
     Acquire required server services once at plugin install.
@@ -2088,6 +2153,8 @@ int plugin_group_replication_init(MYSQL_PLUGIN plugin_info) {
   advertised_recovery_endpoints = new Advertised_recovery_endpoints();
 
   lv.plugin_info_ptr = plugin_info;
+
+  adjust_startup_group_replication_force_pqc_for_tls_version();
 
   mysql_mutex_init(key_GR_LOCK_plugin_modules_termination,
                    &lv.plugin_modules_termination_mutex, MY_MUTEX_INIT_FAST);
@@ -2169,6 +2236,19 @@ int plugin_group_replication_init(MYSQL_PLUGIN plugin_info) {
                  "mode) service.");
     return 1;
   }
+  if (register_group_replication_management_services()) {
+    LogPluginErr(ERROR_LEVEL, ER_GRP_RPL_ERROR_MSG,
+                 "Failed to initialize Group Replication Management service");
+    return 1;
+  }
+
+  if (gr::flow_control_metrics_service::
+          register_gr_flow_control_metrics_service()) {
+    LogPluginErr(ERROR_LEVEL, ER_GRP_RPL_ERROR_MSG,
+                 "Failed to initialize Group Replication flow control "
+                 "service.");
+    return 1;
+  }
 
   // Initialize the recovery SSL option map
   initialize_ssl_option_map();
@@ -2205,6 +2285,8 @@ int plugin_group_replication_init(MYSQL_PLUGIN plugin_info) {
   // Set the atomic var to the value of the base plugin variable
   ov.transaction_size_limit_var = ov.transaction_size_limit_base_var;
 
+  track_group_replication_available();
+
   if (ov.start_group_replication_at_boot_var &&
       plugin_group_replication_start()) {
     LogPluginErr(ERROR_LEVEL, ER_GRP_RPL_FAILED_TO_START_ON_BOOT);
@@ -2228,9 +2310,15 @@ int plugin_group_replication_deinit(void *p) {
   finalize_perfschema_module();
 
   gr::status_service::unregister_gr_status_service();
+  unregister_group_replication_management_services();
+
+  gr::flow_control_metrics_service::
+      unregister_gr_flow_control_metrics_service();
 
   if (plugin_group_replication_stop())
     LogPluginErr(ERROR_LEVEL, ER_GRP_RPL_FAILED_TO_STOP_ON_PLUGIN_UNINSTALL);
+
+  track_group_replication_unavailable();
 
   if (group_member_mgr != nullptr) {
     delete group_member_mgr;
@@ -2365,6 +2453,12 @@ int plugin_group_replication_deinit(void *p) {
 
   server_services_references_finalize();
 
+  // Deinitialize timestamp service.
+  my_h_service h_mysql_timestamp_service =
+      reinterpret_cast<my_h_service>(mysql_timestamp_service);
+  lv.reg_srv->release(h_mysql_timestamp_service);
+  mysql_timestamp_service = nullptr;
+
   // Deinitialize runtime error service.
   my_h_service h_mysql_runtime_error_service =
       reinterpret_cast<my_h_service>(mysql_runtime_error_service);
@@ -2393,6 +2487,15 @@ static int plugin_group_replication_check_uninstall(void *) {
              "Plugin is busy, it cannot be uninstalled. To"
              " force a stop run STOP GROUP_REPLICATION and then UNINSTALL"
              " PLUGIN group_replication.");
+    return 1;
+  }
+
+  if (gr::flow_control_metrics_service::
+          unregister_gr_flow_control_metrics_service()) {
+    my_error(ER_PLUGIN_CANNOT_BE_UNINSTALLED, MYF(0), "group_replication",
+             "Please uninstall the component"
+             " 'component_group_replication_flow_control_stats'"
+             " and then UNINSTALL PLUGIN group_replication.");
     return 1;
   }
 
@@ -2894,11 +2997,6 @@ bool server_engine_initialized() {
 
 void register_server_reset_master() { lv.known_server_reset = true; }
 
-bool get_allow_local_lower_version_join() {
-  DBUG_TRACE;
-  return ov.allow_local_lower_version_join_var;
-}
-
 ulong get_transaction_size_limit() {
   DBUG_TRACE;
   return ov.transaction_size_limit_var;
@@ -2965,13 +3063,6 @@ static int check_if_server_properly_configured() {
   }
 
   if (startup_pre_reqs.parallel_applier_workers > 0) {
-    if (startup_pre_reqs.parallel_applier_type !=
-        CHANNEL_MTS_PARALLEL_TYPE_LOGICAL_CLOCK) {
-      LogPluginErr(ERROR_LEVEL,
-                   ER_GRP_RPL_INCORRECT_TYPE_SET_FOR_PARALLEL_APPLIER);
-      return 1;
-    }
-
     if (!startup_pre_reqs.parallel_applier_preserve_commit_order) {
       LogPluginErr(WARNING_LEVEL,
                    ER_GRP_RPL_REPLICA_PRESERVE_COMMIT_ORDER_NOT_SET);
@@ -3861,6 +3952,15 @@ static bool get_bool_value_using_type_lib(struct st_mysql_value *value,
     value_to_check = find_type(text_value, &ov.plugin_bool_typelib_t, flags);
 
     if (0 == value_to_check) {
+      // Persisted dynamic plugin booleans are replayed as "0"/"1" strings.
+      if (text_buffer_size == 1 && text_value[0] == '0') {
+        resulting_value = false;
+        return true;
+      }
+      if (text_buffer_size == 1 && text_value[0] == '1') {
+        resulting_value = true;
+        return true;
+      }
       return false;
     }
 
@@ -3889,6 +3989,113 @@ static int check_sysvar_bool(MYSQL_THD, SYS_VAR *, void *save,
 
   *(bool *)save = in_val;
 
+  return 0;
+}
+
+static bool tls_force_pqc_supported_for_version(const char *tls_version
+                                                [[maybe_unused]]) {
+#if OPENSSL_VERSION_NUMBER < 0x30500000L
+  return false;
+#else
+  return !(process_tls_version(tls_version) & SSL_OP_NO_TLSv1_3);
+#endif
+}
+
+static int validate_group_replication_force_pqc_tls_version(
+    const char *tls_version) {
+  if (tls_force_pqc_supported_for_version(tls_version)) return 0;
+
+  my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "group_replication_force_pqc", "ON");
+  return 1;
+}
+
+static void adjust_startup_group_replication_force_pqc_for_tls_version() {
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+  if (!ov.force_pqc_var ||
+      tls_force_pqc_supported_for_version(ov.recovery_tls_version_var))
+    return;
+
+  const std::string error =
+      "group_replication_force_pqc=ON requires TLSv1.3 with OpenSSL 3.5.0 or "
+      "newer, but group_replication_recovery_tls_version=" +
+      std::string(ov.recovery_tls_version_var ? ov.recovery_tls_version_var
+                                              : "") +
+      " disables TLSv1.3; setting group_replication_force_pqc=OFF";
+  LogPluginErr(ERROR_LEVEL, ER_LOG_PRINTF_MSG, error.c_str());
+  ov.force_pqc_var = false;
+#endif
+}
+
+static int validate_group_replication_force_pqc_tls_kex(const char *tls_kex) {
+  std::string filtered_tls_kex;
+  if (!sanitize_tls_kex_list(tls_kex, true, &filtered_tls_kex)) return 0;
+
+  my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "group_replication_force_pqc", "ON");
+  return 1;
+}
+
+static int validate_group_replication_use_pqc_sign(bool use_pqc_sign) {
+  if (!use_pqc_sign || tls_pqc_sign_supported()) return 0;
+
+  my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "group_replication_use_pqc_sign",
+           "ON");
+  return 1;
+}
+
+static int validate_group_replication_tls_kex(const char *tls_kex,
+                                              bool force_pqc) {
+  std::string filtered_tls_kex;
+  if (!sanitize_tls_kex_list(tls_kex, force_pqc, &filtered_tls_kex)) return 0;
+
+  my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "group_replication_tls_kex",
+           tls_kex ? tls_kex : "");
+  return 1;
+}
+
+static int check_group_replication_force_pqc(MYSQL_THD thd, SYS_VAR *var,
+                                             void *save,
+                                             st_mysql_value *value) {
+  if (check_sysvar_bool(thd, var, save, value)) return 1;
+
+  if (!*static_cast<bool *>(save)) return 0;
+
+  return validate_group_replication_force_pqc_tls_version(
+             ov.recovery_tls_version_var) ||
+         validate_group_replication_force_pqc_tls_kex(ov.tls_kex_var);
+}
+
+static int check_group_replication_use_pqc_sign(MYSQL_THD thd, SYS_VAR *var,
+                                                void *save,
+                                                st_mysql_value *value) {
+  if (check_sysvar_bool(thd, var, save, value)) return 1;
+
+  return validate_group_replication_use_pqc_sign(*static_cast<bool *>(save));
+}
+
+static int check_group_replication_tls_kex(MYSQL_THD thd, SYS_VAR *, void *save,
+                                           st_mysql_value *value) {
+  DBUG_TRACE;
+
+  Checkable_rwlock::Guard g(*lv.plugin_running_lock,
+                            Checkable_rwlock::TRY_READ_LOCK);
+  if (!plugin_running_lock_is_rdlocked(g)) return 1;
+
+  *static_cast<const char **>(save) = nullptr;
+
+  char buffer[STRING_BUFFER_USUAL_SIZE];
+  int length = sizeof(buffer);
+  const char *tls_kex = value->val_str(value, buffer, &length);
+  if (tls_kex == nullptr) {
+    tls_kex = "";
+    length = 0;
+  }
+
+  tls_kex = thd->strmake(tls_kex, length);
+  if (tls_kex == nullptr) return 1;
+
+  if (validate_group_replication_tls_kex(tls_kex, ov.force_pqc_var)) return 1;
+
+  *static_cast<const char **>(save) = tls_kex;
   return 0;
 }
 
@@ -3961,23 +4168,6 @@ static int check_enforce_update_everywhere_checks(
   }
 
   *(bool *)save = enforce_update_everywhere_checks_val;
-
-  return 0;
-}
-
-static int check_allow_local_lower_version_join(MYSQL_THD thd, SYS_VAR *,
-                                                void *save,
-                                                struct st_mysql_value *value) {
-  DBUG_TRACE;
-  bool allow_local_lower_version_join_val;
-
-  push_deprecated_warn_no_replacement(
-      thd, "group_replication_allow_local_lower_version_join");
-
-  if (!get_bool_value_using_type_lib(value, allow_local_lower_version_join_val))
-    return 1;
-
-  *(bool *)save = allow_local_lower_version_join_val;
 
   return 0;
 }
@@ -4556,7 +4746,7 @@ static MYSQL_SYSVAR_BOOL(recovery_use_ssl,        /* name */
                          "Replication recovery process.",
                          check_sysvar_bool, /* check func*/
                          update_ssl_use,    /* update func*/
-                         0);                /* default*/
+                         1);                /* default*/
 
 static MYSQL_SYSVAR_STR(
     recovery_ssl_ca,        /* name */
@@ -4663,6 +4853,38 @@ static MYSQL_SYSVAR_STR(
     update_recovery_ssl_option, /* update func*/
     nullptr);                   /* default*/
 
+static MYSQL_SYSVAR_BOOL(
+    force_pqc,        /* name */
+    ov.force_pqc_var, /* var */
+    PLUGIN_VAR_OPCMDARG,
+    "If set to TRUE, require Group Replication recovery and MySQL "
+    "communication stack TLS connections to use a PQC compatible key exchange "
+    "group.",
+    check_group_replication_force_pqc, /* check func */
+    nullptr,                           /* update func */
+    false);                            /* default */
+
+static MYSQL_SYSVAR_BOOL(
+    use_pqc_sign,        /* name */
+    ov.use_pqc_sign_var, /* var */
+    PLUGIN_VAR_OPCMDARG,
+    "If set to FALSE, advertise only classical TLS handshake signature "
+    "algorithms on Group Replication recovery and MySQL communication stack "
+    "TLS connections.",
+    check_group_replication_use_pqc_sign, /* check func */
+    nullptr,                              /* update func */
+    false);                               /* default */
+
+static MYSQL_SYSVAR_STR(
+    tls_kex,        /* name */
+    ov.tls_kex_var, /* var */
+    PLUGIN_VAR_OPCMDARG | PLUGIN_VAR_MEMALLOC,
+    "TLS key exchange groups to use for Group Replication recovery and MySQL "
+    "communication stack TLS connections",
+    check_group_replication_tls_kex, /* check func */
+    nullptr,                         /* update func */
+    "");                             /* default */
+
 // Public key path information
 
 static MYSQL_SYSVAR_STR(
@@ -4727,19 +4949,6 @@ static MYSQL_SYSVAR_ULONG(
     2,                          /* min */
     LONG_TIMEOUT,               /* max */
     0                           /* block */
-);
-
-// Allow member downgrade
-
-static MYSQL_SYSVAR_BOOL(allow_local_lower_version_join,        /* name */
-                         ov.allow_local_lower_version_join_var, /* var */
-                         PLUGIN_VAR_OPCMDARG |
-                             PLUGIN_VAR_PERSIST_AS_READ_ONLY, /* optional var */
-                         "Allow this server to join the group even if it has a "
-                         "lower plugin version than the group",
-                         check_allow_local_lower_version_join, /* check func. */
-                         nullptr,                              /* update func*/
-                         0                                     /* default */
 );
 
 static MYSQL_SYSVAR_ULONG(
@@ -4807,10 +5016,10 @@ static MYSQL_SYSVAR_ENUM(
     ov.ssl_mode_var,                                       /* var */
     PLUGIN_VAR_OPCMDARG | PLUGIN_VAR_PERSIST_AS_READ_ONLY, /* optional var */
     "Specifies the security state of the connection between Group "
-    "Replication members. Default: DISABLED",
+    "Replication members. Default: REQUIRED",
     nullptr,                      /* check func. */
     nullptr,                      /* update func. */
-    0,                            /* default */
+    1,                            /* default */
     &ov.ssl_mode_values_typelib_t /* type lib */
 );
 
@@ -5301,13 +5510,10 @@ static MYSQL_SYSVAR_STR(
 
 static void update_communication_stack(MYSQL_THD thd, SYS_VAR *, void *var_ptr,
                                        const void *save_ptr) {
-  const ulong val = *static_cast<const long *>(save_ptr);
-  *static_cast<ulong *>(var_ptr) = val;
+  *static_cast<ulong *>(var_ptr) = *static_cast<const long *>(save_ptr);
 
-  if (static_cast<enum_transport_protocol>(val) == XCOM_PROTOCOL) {
-    push_deprecated_warn(thd, "group_replication_communication_stack=XCOM",
-                         "group_replication_communication_stack=MYSQL");
-  }
+  push_deprecated_warn_no_replacement(thd,
+                                      "group_replication_communication_stack");
 }
 
 static MYSQL_SYSVAR_ENUM(
@@ -5315,11 +5521,11 @@ static MYSQL_SYSVAR_ENUM(
     ov.communication_stack_var,                            /* var */
     PLUGIN_VAR_OPCMDARG | PLUGIN_VAR_PERSIST_AS_READ_ONLY, /* optional var */
     "Selects the group replication protocol stack to "
-    "use : Legacy XCom or MySQL.This option only takes effect after a group "
-    "replication restart. Default: XCom",
+    "use : Legacy XCom or MySQL. This option only takes effect after a group "
+    "replication restart. Default: MySQL",
     nullptr,                                 /* check func. */
     update_communication_stack,              /* update func. */
-    XCOM_PROTOCOL,                           /* default */
+    MYSQL_PROTOCOL,                          /* default */
     &ov.communication_stack_values_typelib_t /* type lib */
 );
 
@@ -5327,8 +5533,7 @@ bool get_preemptive_garbage_collection_var() {
   return ov.preemptive_garbage_collection_var;
 }
 
-static int check_preemptive_garbage_collection(MYSQL_THD thd, SYS_VAR *,
-                                               void *save,
+static int check_preemptive_garbage_collection(MYSQL_THD, SYS_VAR *, void *save,
                                                struct st_mysql_value *value) {
   DBUG_TRACE;
   bool in_val;
@@ -5408,7 +5613,6 @@ static SYS_VAR *group_replication_system_vars[] = {
     MYSQL_SYSVAR(recovery_compression_algorithms),
     MYSQL_SYSVAR(recovery_zstd_compression_level),
     MYSQL_SYSVAR(components_stop_timeout),
-    MYSQL_SYSVAR(allow_local_lower_version_join),
     MYSQL_SYSVAR(auto_increment_increment),
     MYSQL_SYSVAR(compression_threshold),
     MYSQL_SYSVAR(communication_max_message_size),
@@ -5438,6 +5642,9 @@ static SYS_VAR *group_replication_system_vars[] = {
     MYSQL_SYSVAR(clone_threshold),
     MYSQL_SYSVAR(recovery_tls_version),
     MYSQL_SYSVAR(recovery_tls_ciphersuites),
+    MYSQL_SYSVAR(force_pqc),
+    MYSQL_SYSVAR(use_pqc_sign),
+    MYSQL_SYSVAR(tls_kex),
     MYSQL_SYSVAR(advertise_recovery_endpoints),
     MYSQL_SYSVAR(tls_source),
     MYSQL_SYSVAR(view_change_uuid),
@@ -5525,6 +5732,10 @@ static SHOW_VAR group_replication_status_vars[] = {
     {"Gr_last_consensus_end_timestamp",
      (char *)&Plugin_status_variables::get_last_consensus_end_timestamp,
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"option_tracker_usage:Group Replication",
+     reinterpret_cast<char *>(
+         &opt_option_tracker_usage_group_replication_plugin),
+     SHOW_LONGLONG, SHOW_SCOPE_GLOBAL},
     {nullptr, nullptr, SHOW_LONG, SHOW_SCOPE_GLOBAL},
 };
 

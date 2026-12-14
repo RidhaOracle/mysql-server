@@ -77,6 +77,9 @@ enum migration_options {
   OPT_TLS_VERSION,
   OPT_SSL_FIPS_MODE,
   OPT_TLS_CIPHERSUITES,
+  OPT_TLS_KEX,
+  OPT_FORCE_PQC,
+  OPT_USE_PQC_SIGN,
   OPT_SERVER_PUBLIC_KEY,
   OPT_SSL_SESSION_DATA,
   OPT_SSL_SESSION_DATA_CONTINUE_ON_FAILED_REUSE,
@@ -197,7 +200,7 @@ bool get_one_option(int optid, const struct my_option *opt, char *argument) {
       usage(false);
       break;
     case 'v':
-      log_debug.enabled(!(argument == disabled_my_option));
+      log_debug.enabled(argument != disabled_my_option);
       break;
     case 'p':
       if (argument == disabled_my_option) {
@@ -250,12 +253,12 @@ static bool get_options(int argc, char **argv, int &exit_code) {
     return false;
   }
 
-  if (Options::s_help == true) {
+  if (Options::s_help) {
     exit_code = EXIT_SUCCESS;
     return false;
   }
 
-  if (check_options_for_sanity() == false) return false;
+  if (!check_options_for_sanity()) return false;
 
   if (Options::s_tty_password) Options::s_password = get_tty_password(NullS);
 
@@ -298,7 +301,7 @@ void deinit_connection_basic() {
 const char *default_charset = MYSQL_AUTODETECT_CHARSET_NAME;
 
 Mysql_connection::Mysql_connection(bool connect) : ok_(false), mysql(nullptr) {
-  if (connect == false) return;
+  if (!connect) return;
   mysql_library_init(0, nullptr, nullptr);
   mysql = new (std::nothrow) MYSQL();
   if (mysql == nullptr) {
@@ -364,7 +367,7 @@ Mysql_connection::~Mysql_connection() {
   ok_ = false;
 }
 
-bool Mysql_connection::execute(std::string command) {
+bool Mysql_connection::execute(const std::string &command) {
   if (!ok_) {
     log_error << "Connection to MySQL server is not initialized." << std::endl;
     return false;

@@ -1869,15 +1869,15 @@ DROP TABLE t1, t2, t3, t4;
 
 --write_file $MYSQLTEST_VARDIR/tmp/bug39559.sql
 select 2 as expected, /*!01000/**/*/ 2 as result;
-select 1 as expected, /*!99998/**/*/ 1 as result;
+select 1 as expected, /*!999998 /**/*/ 1 as result;
 select 3 as expected, /*!01000 1 + */ 2 as result;
-select 2 as expected, /*!99990 1 + */ 2 as result;
+select 2 as expected, /*!999990 1 + */ 2 as result;
 select 7 as expected, /*!01000 1 + /* 8 + */ 2 + */ 4 as result;
-select 8 as expected, /*!99998 1 + /* 2 + */ 4 + */ 8 as result;
+select 8 as expected, /*!999998 1 + /* 2 + */ 4 + */ 8 as result;
 select 7 as expected, /*!01000 1 + /*!01000 8 + */ 2 + */ 4 as result;
-select 7 as expected, /*!01000 1 + /*!99998 8 + */ 2 + */ 4 as result;
-select 4 as expected, /*!99998 1 + /*!99998 8 + */ 2 + */ 4 as result;
-select 4 as expected, /*!99998 1 + /*!01000 8 + */ 2 + */ 4 as result;
+select 7 as expected, /*!01000 1 + /*!999998 8 + */ 2 + */ 4 as result;
+select 4 as expected, /*!999998 1 + /*!999998 8 + */ 2 + */ 4 as result;
+select 4 as expected, /*!999998 1 + /*!01000 8 + */ 2 + */ 4 as result;
 select 7 as expected, /*!01000 1 + /*!01000 8 + /*!01000 error */ 16 + */ 2 + */ 4 as result;
 select 4 as expected, /* 1 + /*!01000 8 + */ 2 + */ 4;
 EOF
@@ -2787,6 +2787,38 @@ DROP TABLE source_tls_ciphersuites;
 DROP TABLE source_tls_version;
 DROP TABLE source_user;
 DROP TABLE source_zstd_compression_level;
+
+--echo #
+--echo # Bug#22574003: Non-reserved "BINLOG" keyword costs 22 shift/reduce
+--echo #               conflicts to MySQL grammar
+--echo #
+
+# "binlog: is allowed as table and column name
+CREATE TABLE binlog(binlog INTEGER);
+DROP TABLE binlog;
+
+# "binlog" is allowed as a role name:
+CREATE ROLE binlog;
+DROP ROLE binlog;
+
+# "binlog" is not allowed as procedure label
+
+DELIMITER //;
+--error ER_PARSE_ERROR
+CREATE PROCEDURE p()
+BEGIN
+  DECLARE x INTEGER DEFAULT 3;
+binlog:
+  LOOP
+    IF x = 0 THEN
+      LEAVE binlog;
+    END IF;
+    SET x = x - 1;
+  END LOOP binlog;
+END;
+//
+DELIMITER ;//
+
 
 --echo #
 --echo #

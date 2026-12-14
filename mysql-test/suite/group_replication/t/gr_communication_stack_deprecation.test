@@ -5,7 +5,7 @@
 # Test:
 # 0. The test requires one server: server1.
 # 1. Set group_replication_communication_stack to MYSQL.
-#    No deprecation warning is thrown on the client session.
+#    A deprecation warning is thrown on the client session.
 # 2. Set group_replication_communication_stack to XCOM.
 #    A deprecation warning is thrown on the client session.
 # 3. Start Group Replication from client session.
@@ -26,7 +26,7 @@
 --echo
 --echo ############################################################
 --echo # 1. Set group_replication_communication_stack to MYSQL.
---echo #    No deprecation warning is thrown on the client session.
+--echo #    A deprecation warning is thrown on the client session.
 
 
 --let $rpl_connection_name= server1
@@ -57,11 +57,11 @@ SET @@GLOBAL.group_replication_communication_stack= "XCOM";
 --let $rpl_connection_name= server1
 --source include/connection.inc
 
---let $warning_count= query_get_value(SELECT COUNT(*) AS COUNT FROM performance_schema.error_log WHERE error_code='MY-011068' AND data LIKE '%The syntax \'group_replication_communication_stack=XCOM\' is deprecated and will be removed in a future release.%', COUNT, 1)
+--let $warning_count= query_get_value(SELECT COUNT(*) AS COUNT FROM performance_schema.error_log WHERE error_code='MY-011069' AND data LIKE '%The syntax \'group_replication_communication_stack\' is deprecated and will be removed in a future release.%', COUNT, 1)
 
 --source include/start_and_bootstrap_group_replication.inc
 
---let $wait_condition= SELECT COUNT(*)=$warning_count FROM performance_schema.error_log WHERE error_code='MY-011068' AND data LIKE '%The syntax \'group_replication_communication_stack=XCOM\' is deprecated and will be removed in a future release.%'
+--let $wait_condition= SELECT COUNT(*)=$warning_count FROM performance_schema.error_log WHERE error_code='MY-011069' AND data LIKE '%The syntax \'group_replication_communication_stack\' is deprecated and will be removed in a future release.%'
 --source include/wait_condition.inc
 
 
@@ -74,7 +74,7 @@ SET @@GLOBAL.group_replication_communication_stack= "XCOM";
 --let $rpl_connection_name= server1
 --source include/connection.inc
 
---let $warning_count= query_get_value(SELECT COUNT(*) AS COUNT FROM performance_schema.error_log WHERE error_code='MY-011068' AND data LIKE '%The syntax \'group_replication_communication_stack=XCOM\' is deprecated and will be removed in a future release.%', COUNT, 1)
+--let $warning_count= query_get_value(SELECT COUNT(*) AS COUNT FROM performance_schema.error_log WHERE error_code='MY-011069' AND data LIKE '%The syntax \'group_replication_communication_stack\' is deprecated and will be removed in a future release.%', COUNT, 1)
 
 --let $allow_rpl_inited=1
 --let $_group_replication_local_address= `SELECT @@GLOBAL.group_replication_local_address`
@@ -89,7 +89,7 @@ SET @@GLOBAL.group_replication_communication_stack= "XCOM";
 --source include/gr_wait_for_member_state.inc
 
 --inc $warning_count
---let $wait_condition= SELECT COUNT(*)=$warning_count FROM performance_schema.error_log WHERE error_code='MY-011068' AND data LIKE '%The syntax \'group_replication_communication_stack=XCOM\' is deprecated and will be removed in a future release.%'
+--let $wait_condition= SELECT COUNT(*)=$warning_count FROM performance_schema.error_log WHERE error_code='MY-011069' AND data LIKE '%The syntax \'group_replication_communication_stack\' is deprecated and will be removed in a future release.%'
 --source include/wait_condition.inc
 
 

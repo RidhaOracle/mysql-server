@@ -291,7 +291,7 @@ we have to implement our own. We use UTF-16 without surrogate processing
 as our in-memory format. This typedef is a single such character. */
 typedef unsigned short ib_uc_t;
 
-/** An UTF-16 ro UTF-8 string. */
+/** An UTF-16 or UTF-8 string. */
 struct fts_string_t {
   byte *f_str;    /*!< string, not necessary terminated in
                   any way */
@@ -762,10 +762,8 @@ FTS auxiliary INDEX table and clear the cache at the end.
 @param[in,out]  table           fts table
 @param[in]      unlock_cache    whether unlock cache when write node
 @param[in]      wait            whether wait for existing sync to finish
-@param[in]      has_dict        whether has dict operation lock
 @return DB_SUCCESS on success, error code on failure. */
-dberr_t fts_sync_table(dict_table_t *table, bool unlock_cache, bool wait,
-                       bool has_dict);
+dberr_t fts_sync_table(dict_table_t *table, bool unlock_cache, bool wait);
 
 /** Create an FTS index cache. */
 CHARSET_INFO *fts_index_get_charset(dict_index_t *index); /*!< in: FTS index */
@@ -960,22 +958,5 @@ tables' metadata updated in DD
 @param[in,out]  table           table to check
 @return DB_SUCCESS or error code */
 dberr_t fts_create_index_dd_tables(dict_table_t *table);
-
-/** Upgrade FTS AUX Tables. The FTS common and aux tables are
-renamed because they have table_id in their name. We move table_ids
-by DICT_MAX_DD_TABLES offset. Aux tables are registered into DD
-after rename.
-@param[in]      table           InnoDB table object
-@return DB_SUCCESS or error code */
-dberr_t fts_upgrade_aux_tables(dict_table_t *table);
-
-/** Rename FTS AUX tablespace name from 8.0 format to 5.7 format.
-This will be done on upgrade failure
-@param[in]      table           parent table
-@param[in]      rollback        rollback the rename from 8.0 to 5.7
-                                if true, rename to 5.7 format
-                                if false, mark the table as evictable
-@return DB_SUCCESS on success, DB_ERROR on error */
-dberr_t fts_upgrade_rename(const dict_table_t *table, bool rollback);
 
 #endif

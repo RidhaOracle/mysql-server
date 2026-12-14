@@ -233,45 +233,9 @@ ALTER TABLE func
   MODIFY type enum ('function','aggregate') COLLATE utf8mb3_general_ci NOT NULL;
 
 #
-# Modify log tables.
+# ALTER plugin table
 #
 
-SET @old_log_state = @@global.general_log;
-SET GLOBAL general_log = 'OFF';
-SET @old_sql_require_primary_key = @@session.sql_require_primary_key;
-SET @@session.sql_require_primary_key = 0;
-ALTER TABLE general_log
-  MODIFY event_time TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  MODIFY user_host MEDIUMTEXT NOT NULL,
-  MODIFY thread_id INTEGER NOT NULL,
-  MODIFY server_id INTEGER UNSIGNED NOT NULL,
-  MODIFY command_type VARCHAR(64) NOT NULL,
-  MODIFY argument MEDIUMBLOB NOT NULL;
-ALTER TABLE general_log
-  MODIFY thread_id BIGINT UNSIGNED NOT NULL;
-SET GLOBAL general_log = @old_log_state;
-
-SET @old_log_state = @@global.slow_query_log;
-SET GLOBAL slow_query_log = 'OFF';
-ALTER TABLE slow_log
-  MODIFY start_time TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  MODIFY user_host MEDIUMTEXT NOT NULL,
-  MODIFY query_time TIME(6) NOT NULL,
-  MODIFY lock_time TIME(6) NOT NULL,
-  MODIFY rows_sent INTEGER NOT NULL,
-  MODIFY rows_examined INTEGER NOT NULL,
-  MODIFY db VARCHAR(512) NOT NULL,
-  MODIFY last_insert_id INTEGER NOT NULL,
-  MODIFY insert_id INTEGER NOT NULL,
-  MODIFY server_id INTEGER UNSIGNED NOT NULL,
-  MODIFY sql_text MEDIUMBLOB NOT NULL;
-ALTER TABLE slow_log
-  ADD COLUMN thread_id INTEGER NOT NULL AFTER sql_text;
-ALTER TABLE slow_log
-  MODIFY thread_id BIGINT UNSIGNED NOT NULL;
-SET GLOBAL slow_query_log = @old_log_state;
-
-SET @@session.sql_require_primary_key = @old_sql_require_primary_key;
 ALTER TABLE plugin
   MODIFY name varchar(64) DEFAULT '' NOT NULL,
   MODIFY dl varchar(128) DEFAULT '' NOT NULL,
@@ -453,7 +417,6 @@ SET GLOBAL automatic_sp_privileges = @global_automatic_sp_privileges;
 
 ALTER TABLE user ADD plugin char(64) DEFAULT 'caching_sha2_password' NOT NULL,  ADD authentication_string TEXT;
 ALTER TABLE user MODIFY plugin char(64) DEFAULT 'caching_sha2_password' NOT NULL;
-UPDATE user SET plugin=IF((length(password) = 41), 'mysql_native_password', '') WHERE plugin = '';
 UPDATE user SET plugin=IF((length(password) = 0), 'caching_sha2_password', '') WHERE plugin = '';
 ALTER TABLE user MODIFY authentication_string TEXT;
 
@@ -1604,6 +1567,12 @@ INSERT INTO global_grants SELECT user, host, 'OPTIMIZE_LOCAL_TABLE',
 IF (WITH_GRANT_OPTION = 'Y', 'Y', 'N') FROM global_grants WHERE priv = 'SYSTEM_USER' AND @hadOptimizeLocalTable = 0;
 COMMIT;
 
+-- Add the privilege MANAGE_DATA_MASKING_POLICY for every user who has CREATE or DROP privilege
+SET @hadManageDataMaskingPolicy = (SELECT COUNT(*) FROM global_grants WHERE priv = 'MANAGE_DATA_MASKING_POLICY');
+INSERT INTO global_grants SELECT user, host, 'MANAGE_DATA_MASKING_POLICY',
+IF (grant_priv = 'Y', 'Y', 'N') FROM mysql.user WHERE (Create_priv = 'Y' OR Drop_priv = 'Y') AND @hadManageDataMaskingPolicy = 0;
+COMMIT;
+
 SET @@session.sql_mode = @old_sql_mode;
 
 ALTER TABLE gtid_executed
@@ -1617,18 +1586,25 @@ INSERT INTO global_grants SELECT user, host, 'TRANSACTION_GTID_TAG',
 IF (WITH_GRANT_OPTION = 'Y', 'Y', 'N') FROM global_grants WHERE priv = 'BINLOG_ADMIN' AND @hadTransactionGtidTagPriv = 0;
 COMMIT;
 
--- Add the privilege FLUSH_PRIVILEGES for every user who has the
--- privilege RELOAD, provided that there is not a user who already has
--- privilege FLUSH_PRIVILEGES
-SET @hadFlushPrivilegesPriv = (SELECT COUNT(*) FROM global_grants WHERE priv = 'FLUSH_PRIVILEGES');
-INSERT INTO global_grants SELECT user, host, 'FLUSH_PRIVILEGES', IF(grant_priv = 'Y', 'Y', 'N')
-FROM mysql.user WHERE Reload_priv = 'Y' AND @hadFlushPrivilegesPriv = 0;
-
 -- SET_USER_ID is removed dynamic privilege, revoke all grants of it.
 DELETE FROM global_grants WHERE PRIV = 'SET_USER_ID';
+
+-- Add the privilege CREATE_SPATIAL_REFERENCE_SYSTEM for every user who has the privilege SUPER
+-- provided that there isn't a user who already has the privilege CREATE_SPATIAL_REFERENCE_SYSTEM.
+SET @hadCreateSpatialRefrenceSystem =
+  (SELECT COUNT(*) FROM global_grants WHERE priv = 'CREATE_SPATIAL_REFERENCE_SYSTEM');
+INSERT INTO global_grants SELECT user, host, 'CREATE_SPATIAL_REFERENCE_SYSTEM', IF(grant_priv = 'Y', 'Y', 'N')
+FROM mysql.user WHERE super_priv = 'Y' AND @hadCreateSpatialRefrenceSystem = 0 AND user NOT IN ('mysql.infoschema','mysql.session','mysql.sys');
 
 -- Bug#36808636 System accounts are not converted to non legacy auth plugin during upgrade
 -- Convert authentication of 'mysql.sys' and 'mysql.sessioon' users
 -- from mysql_native_password into caching_sha2_password.
 UPDATE mysql.user SET plugin='caching_sha2_password', authentication_string='$A$005$THISISACOMBINATIONOFINVALIDSALTANDPASSWORDTHATMUSTNEVERBRBEUSED' WHERE user='mysql.sys';
 UPDATE mysql.user SET plugin='caching_sha2_password', authentication_string='$A$005$THISISACOMBINATIONOFINVALIDSALTANDPASSWORDTHATMUSTNEVERBRBEUSED' WHERE user='mysql.session';
+
+ALTER TABLE procs_priv
+  MODIFY Routine_type enum('FUNCTION','PROCEDURE','LIBRARY') NOT NULL;
+
+ALTER TABLE slave_relay_log_info ADD Applier_version INTEGER UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Version of the applier used (either 1 or 2)' AFTER Assign_gtids_to_anonymous_transactions_value;
+ALTER TABLE slave_relay_log_info ADD Applier_worker_count INTEGER UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Number of worker threads utilized by the applier' AFTER Applier_version;
+ALTER TABLE slave_relay_log_info ADD Applier_event_memory_limit INTEGER UNSIGNED NOT NULL DEFAULT 1073741824 COMMENT 'The maximum amount of memory applier channel may use to cache binlog events' AFTER Applier_worker_count;

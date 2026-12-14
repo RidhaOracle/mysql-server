@@ -154,7 +154,7 @@ void Server_initializer::SetUp() {
 
   m_thd->set_new_thread_id();
 
-  m_thd->thread_stack = (char *)&stack_thd;
+  m_thd->capture_stack_base(reinterpret_cast<const void *>(&stack_thd));
   m_thd->store_globals();
   lex_start(m_thd);
   Fake_TABLE::reset_highest_table_id();
@@ -209,6 +209,23 @@ void DD_initializer::SetUp() {
 void DD_initializer::TearDown() {
   assert(dd::Dictionary_impl::s_instance != nullptr);
   delete dd::Dictionary_impl::s_instance;
+}
+
+size_t get_number_of_occurrences(std::string_view hay,
+                                 std::string_view needle) {
+  size_t pos = hay.find(needle);
+  size_t count = 0;
+  if (pos != std::string::npos) {
+    for (;;) {
+      count++;
+      const auto new_pos = hay.substr(pos + 1).find(needle);
+      if (new_pos == std::string::npos) {
+        break;
+      }
+      pos += 1 + new_pos;
+    }
+  }
+  return count;
 }
 
 }  // namespace my_testing

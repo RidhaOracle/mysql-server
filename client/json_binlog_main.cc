@@ -26,7 +26,7 @@
   visible. See the accompanying cmake rules.
   Instantiated Value objects are bad, running this executable will fail.
  */
-#include <stdlib.h>
+#include <cstdlib>
 
 #include <string>
 

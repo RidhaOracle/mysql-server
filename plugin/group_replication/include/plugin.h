@@ -24,6 +24,7 @@
 #ifndef PLUGIN_INCLUDE
 #define PLUGIN_INCLUDE
 
+#include <mysql/components/services/bits/system_variables_bits.h>
 #include <mysql/components/services/mysql_runtime_error_service.h>
 #include <mysql/plugin.h>
 #include <mysql/plugin_group_replication.h>
@@ -63,12 +64,6 @@ class Consensus_leaders_handler;
 class Mysql_thread;
 
 // Definition of system var structures
-
-// Definition of system vars structure for access their information in the
-// plugin
-struct SYS_VAR {
-  MYSQL_PLUGIN_VAR_HEADER;
-};
 
 /**
   Position of channel observation manager's in channel_observation_manager_list
@@ -208,7 +203,6 @@ int terminate_plugin_modules(gr_modules::mask modules_to_terminate,
                              char **error_message = nullptr,
                              bool rejoin = false);
 void register_server_reset_master();
-bool get_allow_local_lower_version_join();
 ulong get_transaction_size_limit();
 bool is_plugin_waiting_to_set_server_read_mode();
 bool check_async_channel_running_on_secondary();
@@ -224,6 +218,9 @@ bool is_view_change_log_event_required();
 bool is_autorejoin_enabled();
 uint get_number_of_autorejoin_tries();
 ulonglong get_rejoin_timeout();
+bool get_group_replication_force_pqc_var();
+bool get_group_replication_use_pqc_sign_var();
+const char *get_group_replication_tls_kex_var();
 void declare_plugin_cloning(bool is_running);
 bool get_allow_single_leader();
 /**

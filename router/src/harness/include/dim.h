@@ -70,6 +70,10 @@ class HARNESS_EXPORT DIM {  // DIM = Dependency Injection Manager
     logging_registry_.set(instance, deleter);
   }
 
+  bool has_LoggingRegistry() const {
+    return static_cast<bool>(logging_registry_);
+  }
+
   mysql_harness::logging::Registry &get_LoggingRegistry() const {
     return logging_registry_.get();
   }
@@ -119,23 +123,15 @@ class HARNESS_EXPORT DIM {  // DIM = Dependency Injection Manager
     return dynamic_state_.get();
   }
 
-  void set_static_SyncPointRegistry(mysql_harness::SyncPointRegistry *inst
-                                    [[maybe_unused]]) {
-#if !defined(NDEBUG)
-    std::unique_lock lk(sync_point_registry_mtx_);
-    sync_point_registry_ = inst;
-#endif
-  }
+  void set_static_SyncPointRegistry(mysql_harness::SyncPointRegistry *inst);
 
 #if !defined(NDEBUG)
   bool has_SyncPointRegistry() const {
-    std::shared_lock lk(sync_point_registry_mtx_);
-    return sync_point_registry_ != nullptr;
+    return static_cast<bool>(sync_point_registry_);
   }
 
   mysql_harness::SyncPointRegistry &get_SyncPointRegistry() const {
-    std::shared_lock lk(sync_point_registry_mtx_);
-    return *sync_point_registry_;
+    return sync_point_registry_.get();
   }
 #endif
 
@@ -189,8 +185,7 @@ class HARNESS_EXPORT DIM {  // DIM = Dependency Injection Manager
 
   RWLockedUniquePtr<mysql_harness::DynamicState> dynamic_state_;
 #if !defined(NDEBUG)
-  mysql_harness::SyncPointRegistry *sync_point_registry_{nullptr};
-  mutable std::shared_mutex sync_point_registry_mtx_;
+  RWLockedUniquePtr<mysql_harness::SyncPointRegistry> sync_point_registry_;
 #endif
 
 };  // class DIM

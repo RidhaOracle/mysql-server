@@ -25,9 +25,9 @@
 #include "util/ndb_math.h"
 #include "util/require.h"
 
-#include <assert.h>  // assert()
-#include <stdlib.h>  // abort()
-#include <string.h>
+#include <cassert>  // assert()
+#include <cstdlib>  // abort()
+#include <cstring>
 
 #include <limits>
 #include <new>
@@ -40,11 +40,7 @@
 #include "openssl/opensslv.h"
 #include "openssl/rand.h"
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-#include "openssl/engine.h"
-#include "portlib/NdbMutex.h"
-#include "portlib/NdbThread.h"
-#endif
+#include "my_ssl_algo_cache.h"
 
 // clang-format off
 #ifndef REQUIRE
@@ -55,39 +51,6 @@
 //#define RETURN(rv) abort()
 //#define RETURN(r) do { fprintf(stderr, "\nYYY: %s: %u: %s: r = %d\n", __FILE__, __LINE__, __func__, (r)); require(false); return (r); } while (0)
 // clang-format on
-
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-static unsigned long ndb_openssl_id() {
-  NdbThread *thread = NdbThread_GetNdbThread();
-  if (sizeof(unsigned long) >= sizeof(uintptr_t)) {
-    return (uintptr_t)thread;
-  } else {
-    int id = NdbThread_GetTid(thread);
-    require(id != -1);
-    return (unsigned)id;
-  }
-}
-
-static NdbMutex *ndb_openssl_lock_array = nullptr;
-
-static void ndb_openssl_lock(int mode, int n, const char *, int) {
-  require(n >= 0);
-  require(n < CRYPTO_num_locks());
-
-  switch (mode) {
-    case CRYPTO_LOCK | CRYPTO_READ:
-    case CRYPTO_LOCK | CRYPTO_WRITE:
-      NdbMutex_Lock(&ndb_openssl_lock_array[n]);
-      break;
-    case CRYPTO_UNLOCK | CRYPTO_READ:
-    case CRYPTO_UNLOCK | CRYPTO_WRITE:
-      NdbMutex_Unlock(&ndb_openssl_lock_array[n]);
-      break;
-    default:
-      abort();
-  }
-}
-#endif
 
 /*
  * OPENSSL library initialization and cleanup
@@ -102,35 +65,10 @@ int ndb_openssl_evp::library_init() {
   OpenSSL_add_all_algorithms();
   SSL_load_error_strings();
   ERR_load_crypto_strings();
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-  RAND_set_rand_engine(nullptr);  // Needed until OpenSSL 1.0.1e
-
-  int num_locks = CRYPTO_num_locks();
-  ndb_openssl_lock_array =
-      (NdbMutex *)OPENSSL_malloc(num_locks * sizeof(ndb_openssl_lock_array[0]));
-  for (int i = 0; i < num_locks; i++) NdbMutex_Init(&ndb_openssl_lock_array[i]);
-
-  CRYPTO_set_locking_callback(&ndb_openssl_lock);
-  CRYPTO_set_id_callback(&ndb_openssl_id);
-#endif
   return 0;
 }
 
 int ndb_openssl_evp::library_end() {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-  CRYPTO_set_locking_callback(nullptr);
-  CRYPTO_set_id_callback(nullptr);
-
-  int num_locks = CRYPTO_num_locks();
-  for (int i = 0; i < num_locks; i++)
-    NdbMutex_Deinit(&ndb_openssl_lock_array[i]);
-
-  OPENSSL_free(ndb_openssl_lock_array);
-  ndb_openssl_lock_array = nullptr;
-
-  ENGINE_cleanup();
-  ERR_remove_thread_state(nullptr);
-#endif
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
   EVP_default_properties_enable_fips(nullptr, 0);
 #else
@@ -274,8 +212,8 @@ size_t ndb_openssl_evp::get_needed_key_iv_pair_count(
     key_iv_pairs = ndb_ceil_div(data_size, data_size_per_key_iv_pair);
   } else {
     // Unknown cipher
-    require((m_evp_cipher == EVP_aes_256_cbc()) ||
-            (m_evp_cipher == EVP_aes_256_xts()));
+    require((m_evp_cipher == my_EVP_aes_256_cbc()) ||
+            (m_evp_cipher == my_EVP_aes_256_xts()));
     abort();  // In case we in future forget to add new cipher in require above.
   }
 
@@ -327,7 +265,7 @@ int ndb_openssl_evp::derive_and_add_key_iv_pair(const byte pwd[],
     // RFC2898 PKCS #5: Password-Based Cryptography Specification Version 2.0
     const char *pass = reinterpret_cast<const char *>(pwd);
     r = PKCS5_PBKDF2_HMAC(pass ? pass : "", pwd_len, salt, SALT_LEN, iter_count,
-                          EVP_sha256(), KEY_LEN + IV_LEN, key_iv);
+                          my_EVP_sha256(), KEY_LEN + IV_LEN, key_iv);
   } else {
     /*
      * iter_count == 0 indicates pwd is a key.
@@ -337,7 +275,7 @@ int ndb_openssl_evp::derive_and_add_key_iv_pair(const byte pwd[],
     const char *pass = reinterpret_cast<const char *>(pwd);
     r = PKCS5_PBKDF2_HMAC(pass ? pass : "", pwd_len, salt, SALT_LEN,
                           1,  // one iteration
-                          EVP_sha256(), KEY_LEN + IV_LEN, key_iv);
+                          my_EVP_sha256(), KEY_LEN + IV_LEN, key_iv);
   }
   if (r != 1) {
     RETURN(-1);
@@ -473,7 +411,7 @@ void ndb_openssl_evp::operation::reset() {
   m_op_mode = NO_OP;
   m_input_position = -1;
   m_output_position = -1;
-  EVP_CIPHER_CTX_init(m_evp_context);
+  EVP_CIPHER_CTX_reset(m_evp_context);
 }
 
 ndb_openssl_evp::operation::~operation() {
@@ -490,7 +428,7 @@ int ndb_openssl_evp::operation::set_context(const ndb_openssl_evp *context) {
   m_input_position = -1;
   m_output_position = -1;
   m_context = context;
-  EVP_CIPHER_CTX_init(m_evp_context);  // _reset in newer openssl
+  EVP_CIPHER_CTX_reset(m_evp_context);
   return 0;
 }
 
@@ -516,7 +454,7 @@ int ndb_openssl_evp::operation::setup_key_iv(ndb_off_t input_position,
 
       size_t data_unit_index = input_position / m_context->m_data_unit_size;
       int key_iv_pair_index;
-      if (m_context->m_evp_cipher == EVP_aes_256_xts()) {
+      if (m_context->m_evp_cipher == my_EVP_aes_256_xts()) {
         key_iv_pair_index = data_unit_index >> 16;
       } else {
         key_iv_pair_index = data_unit_index;
@@ -527,7 +465,7 @@ int ndb_openssl_evp::operation::setup_key_iv(ndb_off_t input_position,
         RETURN(-1);
       }
 
-      if (m_context->m_evp_cipher == EVP_aes_256_xts()) {
+      if (m_context->m_evp_cipher == my_EVP_aes_256_xts()) {
         /*
          * aes_256_xts uses double length key
          * iv should be set as 16 bit sequence number in bigendian
@@ -704,64 +642,64 @@ int ndb_openssl_evp::operation::encrypt(output_iterator *out,
       return 0;
     }
     return progress ? need_more_input : have_more_output;
-  } else {
-    require(!m_context->m_padding);
+  }
+  require(!m_context->m_padding);
 
-    if (in->size() < data_unit_size && !in->last()) {
-      return need_more_input;
+  if (in->size() < data_unit_size && !in->last()) {
+    return need_more_input;
+  }
+  if (out->size() < data_unit_size) {
+    return have_more_output;
+  }
+
+  /*
+   * G is used as loop guard.
+   * Each lap of loop will encrypt at most one data unit.
+   * Allow yet another lap to get a chance to detect input have become empty.
+   * Loop may end earlier due to errors or out of output space.
+   */
+  int G = ndb_ceil_div(in->size(), data_unit_size) + 1;
+  for (;;) {
+    require(G--);
+    if (in->empty() && in->last()) {
+      out->set_last();
+      return 0;
     }
-    if (out->size() < data_unit_size) {
+    if (in->empty() || out->empty()) {
+      return progress ? need_more_input : have_more_output;
+    }
+
+    int inl = (in->size() > data_unit_size) ? data_unit_size : in->size();
+    if (out->size() < static_cast<size_t>(inl)) {
       return have_more_output;
     }
-
-    /*
-     * G is used as loop guard.
-     * Each lap of loop will encrypt at most one data unit.
-     * Allow yet another lap to get a chance to detect input have become empty.
-     * Loop may end earlier due to errors or out of output space.
-     */
-    int G = ndb_ceil_div(in->size(), data_unit_size) + 1;
-    for (;;) {
-      require(G--);
-      if (in->empty() && in->last()) {
-        out->set_last();
-        return 0;
-      } else if (in->empty() || out->empty()) {
-        return progress ? need_more_input : have_more_output;
-      }
-
-      int inl = (in->size() > data_unit_size) ? data_unit_size : in->size();
-      if (out->size() < static_cast<size_t>(inl)) {
-        return have_more_output;
-      }
-      if (static_cast<size_t>(inl) < data_unit_size && !in->last()) {
-        return need_more_input;
-      }
-      if (setup_encrypt_key_iv(m_input_position) == -1) {
-        RETURN(-1);
-      }
-
-      int outl;
-      int r = EVP_EncryptUpdate(m_evp_context, out->begin(), &outl,
-                                in->cbegin(), inl);
-      if (r != 1) {
-        RETURN(-1);
-      }
-
-      require(outl == inl);
-      m_input_position += inl;
-      m_output_position += outl;
-      out->advance(outl);
-      in->advance(inl);
-      progress = true;
-
-      r = EVP_EncryptFinal_ex(m_evp_context, out->begin(), &outl);
-      if (r != 1) {
-        RETURN(-1);
-      }
-
-      require(outl == 0);
+    if (static_cast<size_t>(inl) < data_unit_size && !in->last()) {
+      return need_more_input;
     }
+    if (setup_encrypt_key_iv(m_input_position) == -1) {
+      RETURN(-1);
+    }
+
+    int outl;
+    int r = EVP_EncryptUpdate(m_evp_context, out->begin(), &outl, in->cbegin(),
+                              inl);
+    if (r != 1) {
+      RETURN(-1);
+    }
+
+    require(outl == inl);
+    m_input_position += inl;
+    m_output_position += outl;
+    out->advance(outl);
+    in->advance(inl);
+    progress = true;
+
+    r = EVP_EncryptFinal_ex(m_evp_context, out->begin(), &outl);
+    if (r != 1) {
+      RETURN(-1);
+    }
+
+    require(outl == 0);
   }
 }
 
@@ -846,55 +784,54 @@ int ndb_openssl_evp::operation::decrypt(output_iterator *out,
       return 0;
     }
     return progress ? need_more_input : have_more_output;
-  } else {
-    require(!m_context->m_padding);
+  }
+  require(!m_context->m_padding);
 
-    /*
-     * G is used as loop guard.
-     * Each lap of loop will encrypt at most one data unit.
-     * Allow yet another lap to get a chance to detect input have become empty.
-     * Loop may end earlier due to errors or out of output space.
-     */
-    int G = ndb_ceil_div(in->size(), data_unit_size) + 1;
-    for (;;) {
-      require(G--);
-      if (in->empty() && in->last()) {
-        out->set_last();
-        return 0;
-      }
-      int inl = (in->size() >= data_unit_size) ? data_unit_size : in->size();
-      if (static_cast<size_t>(inl) < data_unit_size && !in->last()) {
-        return need_more_input;
-      }
-      if (out->size() < static_cast<size_t>(inl)) {
-        return have_more_output;
-      }
-
-      if (setup_decrypt_key_iv(m_output_position) == -1) {
-        RETURN(-1);
-      }
-
-      int outl;
-      int r = EVP_DecryptUpdate(m_evp_context, out->begin(), &outl,
-                                in->cbegin(), inl);
-      if (r != 1) {
-        RETURN(-1);
-      }
-
-      require(outl == inl);
-      m_input_position += inl;
-      m_output_position += outl;
-      out->advance(outl);
-      in->advance(inl);
-      progress = true;
-
-      r = EVP_DecryptFinal_ex(m_evp_context, out->begin(), &outl);
-      if (r != 1) {
-        RETURN(-1);
-      }
-
-      require(outl == 0);
+  /*
+   * G is used as loop guard.
+   * Each lap of loop will encrypt at most one data unit.
+   * Allow yet another lap to get a chance to detect input have become empty.
+   * Loop may end earlier due to errors or out of output space.
+   */
+  int G = ndb_ceil_div(in->size(), data_unit_size) + 1;
+  for (;;) {
+    require(G--);
+    if (in->empty() && in->last()) {
+      out->set_last();
+      return 0;
     }
+    int inl = (in->size() >= data_unit_size) ? data_unit_size : in->size();
+    if (static_cast<size_t>(inl) < data_unit_size && !in->last()) {
+      return need_more_input;
+    }
+    if (out->size() < static_cast<size_t>(inl)) {
+      return have_more_output;
+    }
+
+    if (setup_decrypt_key_iv(m_output_position) == -1) {
+      RETURN(-1);
+    }
+
+    int outl;
+    int r = EVP_DecryptUpdate(m_evp_context, out->begin(), &outl, in->cbegin(),
+                              inl);
+    if (r != 1) {
+      RETURN(-1);
+    }
+
+    require(outl == inl);
+    m_input_position += inl;
+    m_output_position += outl;
+    out->advance(outl);
+    in->advance(inl);
+    progress = true;
+
+    r = EVP_DecryptFinal_ex(m_evp_context, out->begin(), &outl);
+    if (r != 1) {
+      RETURN(-1);
+    }
+
+    require(outl == 0);
   }
 }
 
@@ -984,35 +921,18 @@ int ndb_openssl_evp::operation::decrypt_end() {
   return 0;
 }
 
-bool ndb_openssl_evp::is_aeskw256_supported() {
-#ifndef EVP_CIPHER_CTX_FLAG_WRAP_ALLOW
-  /*
-   * EVP_CIPHER_CTX_FLAG_WRAP_ALLOW and EVP_aes_256_wrap should have been
-   * defined in openssl/evp.h.
-   */
-  return false;
-#else
-  return true;
-#endif
-}
-
-#ifndef EVP_CIPHER_CTX_FLAG_WRAP_ALLOW
-int ndb_openssl_evp::wrap_keys_aeskw256(byte *, size_t *, const byte *, size_t,
-                                        const byte *, size_t) {
-  return -1;  // Not supported before OpenSSL 1.0.2
-}
-#else
 int ndb_openssl_evp::wrap_keys_aeskw256(byte *wrapped, size_t *wrapped_size,
                                         const byte *keys, size_t keys_size,
                                         const byte *wrapping_key,
                                         size_t wrapping_key_size) {
   EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
   EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
-  if (wrapping_key_size != (size_t)EVP_CIPHER_key_length(EVP_aes_256_wrap())) {
+  if (wrapping_key_size !=
+      (size_t)EVP_CIPHER_key_length(my_EVP_aes_256_wrap())) {
     RETURN(-1);
   }
   if (*wrapped_size < keys_size + AESKW_EXTRA) RETURN(-1);
-  if (EVP_EncryptInit_ex(ctx, EVP_aes_256_wrap(), nullptr, wrapping_key,
+  if (EVP_EncryptInit_ex(ctx, my_EVP_aes_256_wrap(), nullptr, wrapping_key,
                          nullptr) != 1) {
     RETURN(-1);
   }
@@ -1030,14 +950,7 @@ int ndb_openssl_evp::wrap_keys_aeskw256(byte *wrapped, size_t *wrapped_size,
   EVP_CIPHER_CTX_free(ctx);
   return 0;
 }
-#endif
 
-#ifndef EVP_CIPHER_CTX_FLAG_WRAP_ALLOW
-int ndb_openssl_evp::unwrap_keys_aeskw256(byte *, size_t *, const byte *,
-                                          size_t, const byte *, size_t) {
-  return -1;  // Not supported before OpenSSL 1.0.2
-}
-#else
 int ndb_openssl_evp::unwrap_keys_aeskw256(byte *keys, size_t *keys_size,
                                           const byte *wrapped,
                                           size_t wrapped_size,
@@ -1045,12 +958,13 @@ int ndb_openssl_evp::unwrap_keys_aeskw256(byte *keys, size_t *keys_size,
                                           size_t wrapping_key_size) {
   EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
   EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
-  if (wrapping_key_size != (size_t)EVP_CIPHER_key_length(EVP_aes_256_wrap())) {
+  if (wrapping_key_size !=
+      (size_t)EVP_CIPHER_key_length(my_EVP_aes_256_wrap())) {
     RETURN(-1);
   }
   if (wrapped_size < AESKW_EXTRA) RETURN(-1);
   if (*keys_size < wrapped_size - AESKW_EXTRA) RETURN(-1);
-  if (EVP_DecryptInit_ex(ctx, EVP_aes_256_wrap(), nullptr, wrapping_key,
+  if (EVP_DecryptInit_ex(ctx, my_EVP_aes_256_wrap(), nullptr, wrapping_key,
                          nullptr) != 1) {
     RETURN(-1);
   }
@@ -1068,7 +982,6 @@ int ndb_openssl_evp::unwrap_keys_aeskw256(byte *keys, size_t *keys_size,
   EVP_CIPHER_CTX_free(ctx);
   return 0;
 }
-#endif
 
 #ifdef TEST_NDB_OPENSSL_EVP
 

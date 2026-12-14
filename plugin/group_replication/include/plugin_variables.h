@@ -174,10 +174,11 @@ struct plugin_options_variables {
   uint recovery_zstd_compression_level_var;
   char *recovery_tls_version_var;
   char *recovery_tls_ciphersuites_var;
+  bool force_pqc_var;
+  bool use_pqc_sign_var;
+  char *tls_kex_var;
 
   ulong components_stop_timeout_var;
-
-  bool allow_local_lower_version_join_var;
 
   /*
     The default value for auto_increment_increment is chosen taking into

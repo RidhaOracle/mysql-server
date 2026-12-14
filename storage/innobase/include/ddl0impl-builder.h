@@ -91,8 +91,9 @@ struct Builder {
   dberr_t get_error() const noexcept { return m_ctx.get_error(); }
 
   /** Set the error code.
-  @param[in] err                Error code to set. */
-  void set_error(dberr_t err) noexcept { m_ctx.set_error(err, m_id); }
+  @param[in] err                Error code to set.
+  @return true iff this thread successfully set the error code. */
+  bool set_error(dberr_t err) noexcept { return m_ctx.set_error(err, m_id); }
 
   /** @return the instance ID. */
   [[nodiscard]] size_t id() const noexcept { return m_id; }
@@ -269,9 +270,8 @@ struct Builder {
   @return DB_SUCCESS or error code. */
   [[nodiscard]] dberr_t create_merge_sort_tasks() noexcept;
 
-  /** Flush all dirty pages, apply the row log and write the redo log record.
-  @return DB_SUCCESS or error code. */
-  dberr_t finalize() noexcept;
+  /** Flush all dirty pages, apply the row log and write the redo log record. */
+  void finalize() noexcept;
 
   /** Convert the field data from compact to redundant format.
   @param[in]    clust_index           Clustered index being built
@@ -396,10 +396,8 @@ struct Builder {
 
   /** Check for duplicates in the first block
   @param[in] dupcheck           Files to check for duplicates.
-  @param[in,out] dup            For collecting duplicate key information.
   @return DB_SUCCESS or error code. */
-  [[nodiscard]] dberr_t check_duplicates(Thread_ctxs &dupcheck,
-                                         Dup *dup) noexcept;
+  [[nodiscard]] dberr_t check_duplicates(Thread_ctxs &dupcheck) noexcept;
 
  public:
   /** Cleanup DDL after error in online build
@@ -544,6 +542,11 @@ struct Merge_cursor : public Load_cursor {
 
   /** @return the number of active readers. */
   [[nodiscard]] size_t size() const noexcept { return m_pq.size(); }
+
+  /** @return the underlying index being merged, if available. */
+  [[nodiscard]] const dict_index_t *index() const noexcept {
+    return m_builder != nullptr ? m_builder->index() : nullptr;
+  }
 
   /** @return the number of rows read from the files. */
   [[nodiscard]] uint64_t get_n_rows() const noexcept;

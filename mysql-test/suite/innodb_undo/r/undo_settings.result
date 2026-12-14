@@ -4,6 +4,7 @@
 # innodb_rollback_segments is tested here.
 # Also make sure that --innodb_validate_tablespace_paths=OFF does not
 # affect the validation of undo tablespaces. (See undo_settings-master.opt)
+include/rpl/set_gtid_mode_off.inc
 SET DEFAULT_STORAGE_ENGINE=InnoDB;
 SET GLOBAL innodb_monitor_enable='module_buffer_page';
 SET GLOBAL innodb_monitor_enable='trx_rseg_current_size';
@@ -827,6 +828,10 @@ DROP TABLE t1;
 DROP TABLE t2;
 DROP TABLE t3;
 DROP TABLESPACE ts1;
+ALTER UNDO TABLESPACE innodb_undo_001 SET INACTIVE;
+ALTER UNDO TABLESPACE innodb_undo_001 SET ACTIVE;
+ALTER UNDO TABLESPACE innodb_undo_002 SET INACTIVE;
+ALTER UNDO TABLESPACE innodb_undo_002 SET ACTIVE;
 ALTER UNDO TABLESPACE undo_003 SET INACTIVE;
 ALTER UNDO TABLESPACE undo_004 SET INACTIVE;
 ALTER UNDO TABLESPACE undo_005 SET INACTIVE;
@@ -843,12 +848,7 @@ RESET PERSIST innodb_rollback_segments;
 SHOW VARIABLES LIKE 'innodb_rollback_segments';
 Variable_name	Value
 innodb_rollback_segments	20
-SET GLOBAL innodb_rollback_segments=default;
-SHOW VARIABLES LIKE 'innodb_rollback_segments';
-Variable_name	Value
-innodb_rollback_segments	128
-SET GLOBAL innodb_fast_shutdown=0;
-# restart
+SET GLOBAL innodb_rollback_segments=1;
 SHOW VARIABLES LIKE 'innodb_rollback_segments';
 Variable_name	Value
 innodb_rollback_segments	1

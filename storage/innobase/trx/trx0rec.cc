@@ -48,7 +48,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "lob0inf.h"
 #include "lob0lob.h"
 #include "que0que.h"
-#include "read0read.h"
+#include "read0read_view_interface.h"
 #include "row0ext.h"
 #include "row0mysql.h"
 #include "row0row.h"
@@ -1031,8 +1031,7 @@ static byte *trx_undo_report_blob_update(page_t *undo_page, dict_index_t *index,
   const ulint bytes_changed = upd_t::get_total_modified_bytes(*bdiff_v);
 
   /* Whether the update to the LOB can be considered as a small change. */
-  const bool small_change =
-      (bytes_changed <= lob::ref_t::LOB_SMALL_CHANGE_THRESHOLD);
+  const bool small_change = lob::ref_t::is_small_change(bytes_changed, ref);
 
   if (!small_change) {
     /* This is not a small change.  So write the size of the vector as
@@ -2169,8 +2168,9 @@ dberr_t trx_undo_report_row_operation(
   so do not bother adding it to the list of modified tables by
   the transaction - this list is only used for maintaining
   INFORMATION_SCHEMA.TABLES.UPDATE_TIME. */
+  bool is_new_non_temp_table = false;
   if (!is_temp_table) {
-    trx->mod_tables.insert(index->table);
+    is_new_non_temp_table = trx->mod_tables.insert(index->table).second;
   }
 
   /* If trx is read-only then only temp-tables can be written. */
@@ -2321,6 +2321,10 @@ dberr_t trx_undo_report_row_operation(
       *roll_ptr =
           trx_undo_build_roll_ptr(op_type == TRX_UNDO_INSERT_OP,
                                   undo_ptr->rseg->space_id, page_no, offset);
+      if (is_new_non_temp_table) {
+        trx->undo_page_with_last_new_table_mod[op_type != TRX_UNDO_INSERT_OP] =
+            page_no;
+      }
       return (DB_SUCCESS);
     }
 
@@ -2379,7 +2383,7 @@ err_exit:
     bool is_temp)        /*!< in: true if temp undo rec. */
 {
   trx_undo_rec_t *undo_rec;
-  ulint rseg_id;
+  ulint undo_num;
   space_id_t space_id;
   page_no_t page_no;
   ulint offset;
@@ -2387,8 +2391,8 @@ err_exit:
   bool is_insert;
   mtr_t mtr;
 
-  trx_undo_decode_roll_ptr(roll_ptr, &is_insert, &rseg_id, &page_no, &offset);
-  space_id = trx_rseg_id_to_space_id(rseg_id, is_temp);
+  trx_undo_decode_roll_ptr(roll_ptr, &is_insert, &undo_num, &page_no, &offset);
+  space_id = trx_undo_num_to_space_id(undo_num, is_temp);
 
   bool found;
   const page_size_t &page_size = fil_space_get_page_size(space_id, &found);
@@ -2424,11 +2428,10 @@ err_exit:
                                                 mem_heap_t *heap, bool is_temp,
                                                 const table_name_t &name,
                                                 trx_undo_rec_t **undo_rec) {
-  bool missing_history;
-
+  trx_sys_check_id_sanity(trx_id, name);
   rw_lock_s_lock(&purge_sys->latch, UT_LOCATION_HERE);
 
-  missing_history = purge_sys->view.changes_visible(trx_id, name);
+  const bool missing_history = purge_sys->view->changes_visible(trx_id);
   if (!missing_history) {
     *undo_rec = trx_undo_get_undo_rec_low(roll_ptr, heap, is_temp);
   }
@@ -2563,12 +2566,11 @@ bool trx_undo_prev_version_build(
 
     if ((update->info_bits & REC_INFO_DELETED_FLAG) &&
         row_upd_changes_disowned_external(update)) {
-      bool missing_extern;
+      trx_sys_check_id_sanity(trx_id, index->table->name);
 
       rw_lock_s_lock(&purge_sys->latch, UT_LOCATION_HERE);
 
-      missing_extern =
-          purge_sys->view.changes_visible(trx_id, index->table->name);
+      const bool missing_extern = purge_sys->view->changes_visible(trx_id);
 
       rw_lock_s_unlock(&purge_sys->latch);
 

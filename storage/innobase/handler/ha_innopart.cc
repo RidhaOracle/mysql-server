@@ -55,6 +55,7 @@ Created Nov 22, 2013 Mattias Jonsson */
 
 /* Include necessary InnoDB headers */
 #include "btr0sea.h"
+#include "ddl0bulk.h"
 #include "ddl0ddl.h"
 #include "dict0dd.h"
 #include "dict0dict.h"
@@ -73,6 +74,7 @@ Created Nov 22, 2013 Mattias Jonsson */
 #include "my_inttypes.h"
 #include "my_io.h"
 #include "my_macros.h"
+#include "my_sqlcommand.h"
 #include "mysql/plugin.h"
 #include "partition_info.h"
 #include "row0import.h"
@@ -1675,6 +1677,8 @@ inline dict_index_t *ha_innopart::innopart_get_index(uint part_id, uint keynr) {
   if (keynr != MAX_KEY && table->s->keys > 0) {
     key = table->key_info + keynr;
 
+    ut_ad(key != nullptr);
+
     index = m_part_share->get_index(part_id, keynr);
 
     if (index != nullptr) {
@@ -1685,8 +1689,8 @@ inline dict_index_t *ha_innopart::innopart_get_index(uint part_id, uint keynr) {
       table exists. */
 
       ib::warn(ER_IB_MSG_592)
-          << "InnoDB could not find index " << (key ? key->name : "NULL")
-          << " key no " << keynr << " for table " << m_prebuilt->table->name
+          << "InnoDB could not find index " << key->name << " key no " << keynr
+          << " for table " << m_prebuilt->table->name
           << " through its index translation table";
 
       index = dict_table_get_index_on_name(m_prebuilt->table, key->name);
@@ -2020,27 +2024,30 @@ int ha_innopart::sample_init(void *&scan_ctx, double sampling_percentage,
     update_thd(ha_thd());
 
     trx = m_prebuilt->trx;
-    trx_start_if_not_started_xa(trx, false, UT_LOCATION_HERE);
+    trx_start_if_not_started(trx, false, UT_LOCATION_HERE);
 
     if (trx->isolation_level > TRX_ISO_READ_UNCOMMITTED) {
       trx_assign_read_view(trx);
     }
   }
 
-  /* Parallel read is not currently supported for sampling. */
-  size_t max_threads = Parallel_reader::available_threads(1, false);
-
-  if (max_threads == 0) {
-    return HA_ERR_SAMPLING_INIT_FAILED;
-  }
+  /* Sampling uses one asynchronous worker to produce records for
+  sample_next(). A synchronous scan would block waiting for sample_next()
+  before sample_init() returns. Multiple workers cannot safely write to the
+  single caller-provided buffer. */
+  constexpr size_t max_threads = 1;
 
   Histogram_sampler *sampler = ut::new_withkey<Histogram_sampler>(
       UT_NEW_THIS_FILE_PSI_KEY, max_threads, sampling_seed, sampling_percentage,
       sampling_method);
 
   if (sampler == nullptr) {
-    Parallel_reader::release_threads(max_threads);
     return HA_ERR_OUT_OF_MEM;
+  }
+
+  if (sampler->max_threads() == 0) {
+    ut::delete_(sampler);
+    return HA_ERR_SAMPLING_INIT_FAILED;
   }
 
   scan_ctx = sampler;
@@ -2411,7 +2418,8 @@ int ha_innopart::create(const char *name, TABLE *form,
   THD *thd = ha_thd();
   trx_t *trx;
 
-  if (thd_sql_command(thd) == SQLCOM_TRUNCATE) {
+  if (thd_sql_command(thd) == SQLCOM_TRUNCATE ||
+      thd_sql_command(thd) == SQLCOM_LOAD) {
     return (truncate_impl(name, form, table_def));
   }
 
@@ -3184,12 +3192,10 @@ int ha_innopart::records(ha_rows *num_rows) {
   auto trx = thd_to_trx(ha_thd());
   size_t n_threads = thd_parallel_read_threads(m_prebuilt->trx->mysql_thd);
 
-  n_threads = Parallel_reader::available_threads(n_threads, false);
-
   if (n_threads > 1 && trx->isolation_level > TRX_ISO_READ_UNCOMMITTED &&
       m_prebuilt->select_lock_type == LOCK_NONE &&
       trx->mysql_n_tables_locked == 0 && !m_prebuilt->ins_sel_stmt) {
-    trx_start_if_not_started_xa(trx, false, UT_LOCATION_HERE);
+    trx_start_if_not_started(trx, false, UT_LOCATION_HERE);
     trx_assign_read_view(trx);
 
     const auto first_used_partition = m_part_info->get_first_used_partition();
@@ -3203,10 +3209,6 @@ int ha_innopart::records(ha_rows *num_rows) {
       if (dict_table_is_discarded(m_prebuilt->table)) {
         ib_senderrf(ha_thd(), IB_LOG_LEVEL_ERROR, ER_TABLESPACE_DISCARDED,
                     m_prebuilt->table->name.m_name);
-
-        /* Restore the parallel read thread count if parallel read is not
-        executed */
-        Parallel_reader::release_threads(n_threads);
 
         *num_rows = HA_POS_ERROR;
         return (HA_ERR_NO_SUCH_TABLE);
@@ -3245,10 +3247,6 @@ int ha_innopart::records(ha_rows *num_rows) {
     /* The index scan is probably so expensive, so the overhead
     of the rest of the function is neglectable for each partition.
     So no current reason for optimizing this further. */
-
-    /* Restore the parallel read thread count if parallel read is not
-    executed */
-    Parallel_reader::release_threads(n_threads);
 
     for (uint i = m_part_info->get_first_used_partition(); i < m_tot_parts;
          i = m_part_info->get_next_used_partition(i)) {
@@ -3415,7 +3413,7 @@ ha_rows ha_innopart::estimate_rows_upper_bound() {
     m_prebuilt->table = m_part_share->get_table_part(i);
     index = m_prebuilt->table->first_index();
 
-    stat_n_leaf_pages = index->stat_n_leaf_pages;
+    stat_n_leaf_pages = index->stats.n_leaf_pages;
 
     ut_ad(stat_n_leaf_pages > 0);
 
@@ -3485,10 +3483,17 @@ static int update_table_stats(dict_table_t *table, bool is_analyze) {
 Returns statistics information of the table to the MySQL interpreter,
 in various fields of the handle object.
 @param[in]      flag            Flags for what to update and return.
+                                HA_STATUS_NO_LOCK is supported only for:
+                                ha_statistics::delete_length
+                                it is not supported for others like:
+                                ha_statistics::records
+                                But it will not lock for the duration of stats
+                                calculation. Only during copy to make sure
+                                stats are consistent.
 @param[in]      is_analyze      True if called from "::analyze()".
 @return HA_ERR_* error code or 0. */
 int ha_innopart::info_low(uint flag, bool is_analyze) {
-  dict_table_t *ib_table;
+  dict_table_t *ib_table = nullptr;
   uint64_t max_rows = 0;
   uint biggest_partition = 0;
   int error = 0;
@@ -3565,24 +3570,19 @@ int ha_innopart::info_low(uint flag, bool is_analyze) {
     for (uint i = m_part_info->get_first_used_partition(); i < m_tot_parts;
          i = m_part_info->get_next_used_partition(i)) {
       ib_table = m_part_share->get_table_part(i);
-      if ((flag & HA_STATUS_NO_LOCK) == 0) {
-        dict_table_stats_lock(ib_table, RW_S_LATCH);
-      }
+      uint64_t stat_n_rows{0};
 
-      ut_ad(ib_table->stat_initialized);
+      dict_table_stats_lock(ib_table, RW_S_LATCH);
 
-      n_rows += ib_table->stat_n_rows;
-      if (ib_table->stat_n_rows > max_rows) {
-        max_rows = ib_table->stat_n_rows;
+      info_low_table_stats(ib_table, stat_clustered_index_size,
+                           stat_sum_of_other_index_sizes, stat_n_rows);
+
+      dict_table_stats_unlock(ib_table, RW_S_LATCH);
+
+      n_rows += stat_n_rows;
+      if (stat_n_rows > max_rows) {
+        max_rows = stat_n_rows;
         biggest_partition = i;
-      }
-
-      stat_clustered_index_size += ib_table->stat_clustered_index_size;
-
-      stat_sum_of_other_index_sizes += ib_table->stat_sum_of_other_index_sizes;
-
-      if ((flag & HA_STATUS_NO_LOCK) == 0) {
-        dict_table_stats_unlock(ib_table, RW_S_LATCH);
       }
 
       if ((flag & HA_STATUS_VARIABLE_EXTRA) != 0 &&
@@ -3677,7 +3677,13 @@ int ha_innopart::info_low(uint flag, bool is_analyze) {
     }
   }
 
-  if ((flag & HA_STATUS_CONST) != 0) {
+  bool proactively_update_const =
+      !is_analyze && (flag & HA_STATUS_CONST_WHEN_UPDATED);
+
+  /* Find which partition is the biggest. It is needed both for constant
+  statistics and for proactive check whether constant statistics where
+  updated. */
+  if ((flag & HA_STATUS_CONST) != 0 || proactively_update_const) {
     /* Find max rows and biggest partition. */
     for (uint i = 0; i < m_tot_parts; i++) {
       /* Skip partitions from above. */
@@ -3691,6 +3697,21 @@ int ha_innopart::info_low(uint flag, bool is_analyze) {
       }
     }
     ib_table = m_part_share->get_table_part(biggest_partition);
+  }
+
+  /* Piggyback fetching constant statistics when it has been updated and
+  up-to-date constant statistics where requested. */
+  if (proactively_update_const && ib_table != nullptr &&
+      ib_table->stats_updated.exchange(false)) {
+    flag |= HA_STATUS_CONST;
+  }
+
+  if ((flag & HA_STATUS_CONST) != 0) {
+    /* Constant statistics will be copied to the table. So subsequent calls
+    with HA_STATUS_CONST_WHEN_UPDATED do not have to repeat it unless
+    statistics were updated in the meantime. */
+    ib_table->stats_updated.store(false);
+
     /* Verify the number of index in InnoDB and MySQL
     matches up. If m_prebuilt->clust_index_was_generated
     holds, InnoDB defines GEN_CLUST_INDEX internally. */
@@ -3732,72 +3753,11 @@ int ha_innopart::info_low(uint flag, bool is_analyze) {
           << table->s->keys << " defined in the MySQL";
     }
 
-    if ((flag & HA_STATUS_NO_LOCK) == 0) {
-      dict_table_stats_lock(ib_table, RW_S_LATCH);
-    }
+    dict_table_stats_lock(ib_table, RW_S_LATCH);
 
-    ut_ad(ib_table->stat_initialized);
+    info_low_rec_per_key(ib_table, max_rows, biggest_partition);
 
-    for (ulong i = 0; i < table->s->keys; i++) {
-      ulong j;
-      /* We could get index quickly through internal
-      index mapping with the index translation table.
-      The identity of index (match up index name with
-      that of table->key_info[i]) is already verified in
-      innopart_get_index(). */
-      dict_index_t *index = innopart_get_index(biggest_partition, i);
-
-      if (index == nullptr) {
-        ib::error(ER_IB_MSG_596)
-            << "Table " << ib_table->name
-            << " contains fewer indexes than expected." << TROUBLESHOOTING_MSG;
-        break;
-      }
-
-      KEY *key = &table->key_info[i];
-      for (j = 0; j < key->actual_key_parts; j++) {
-        if ((key->flags & HA_FULLTEXT) != 0) {
-          /* The whole concept has no validity
-          for FTS indexes. */
-          key->set_records_per_key(j, 1.0f);
-          continue;
-        }
-
-        if ((j + 1) > index->n_uniq) {
-          ib::error(ER_IB_MSG_597)
-              << "Index " << index->name << " of " << ib_table->name << " has "
-              << index->n_uniq
-              << " columns unique inside"
-                 " InnoDB, but MySQL is"
-                 " asking statistics for "
-              << j + 1 << " columns." << TROUBLESHOOTING_MSG;
-          break;
-        }
-
-        /* innodb_rec_per_key() will use
-        index->stat_n_diff_key_vals[] and the value we
-        pass index->table->stat_n_rows. Both are
-        calculated by ANALYZE and by the background
-        stats gathering thread (which kicks in when too
-        much of the table has been changed). In
-        addition table->stat_n_rows is adjusted with
-        each DML (e.g. ++ on row insert). Those
-        adjustments are not MVCC'ed and not even
-        reversed on rollback. So,
-        index->stat_n_diff_key_vals[] and
-        index->table->stat_n_rows could have been
-        calculated at different time. This is
-        acceptable. */
-        const rec_per_key_t rec_per_key =
-            innodb_rec_per_key(index, j, max_rows);
-
-        key->set_records_per_key(j, rec_per_key);
-      }
-    }
-
-    if ((flag & HA_STATUS_NO_LOCK) == 0) {
-      dict_table_stats_unlock(ib_table, RW_S_LATCH);
-    }
+    dict_table_stats_unlock(ib_table, RW_S_LATCH);
   }
 
   if (srv_force_recovery >= SRV_FORCE_NO_IBUF_MERGE) {
@@ -3849,6 +3809,67 @@ func_exit:
   m_prebuilt->trx->op_info = (char *)"";
 
   return error;
+}
+
+void ha_innopart::info_low_rec_per_key(const dict_table_t *ib_table,
+                                       uint64_t max_rows,
+                                       uint biggest_partition) {
+  ut_ad(ib_table->stat_initialized);
+
+  for (ulong i = 0; i < table->s->keys; i++) {
+    /* We could get index quickly through internal index mapping with the index
+    translation table. The identity of index (match up index name with that of
+    table->key_info[i]) is already verified in innopart_get_index(). */
+    dict_index_t *index = innopart_get_index(biggest_partition, i);
+
+    if (index == nullptr) {
+      ib::error(ER_IB_MSG_596)
+          << "Table " << ib_table->name
+          << " contains fewer indexes than expected." << TROUBLESHOOTING_MSG;
+      break;
+    }
+
+    KEY *key = &table->key_info[i];
+    for (ulong j = 0; j < key->actual_key_parts; j++) {
+      if ((key->flags & HA_FULLTEXT) != 0) {
+        /* The whole concept has no validity for FTS indexes. */
+        key->set_records_per_key(j, 1.0f);
+        continue;
+      }
+
+      if ((j + 1) > index->n_uniq) {
+        ib::error(ER_IB_MSG_597) << "Index " << index->name << " of "
+                                 << ib_table->name << " has " << index->n_uniq
+                                 << " columns unique inside"
+                                    " InnoDB, but MySQL is"
+                                    " asking statistics for "
+                                 << j + 1 << " columns." << TROUBLESHOOTING_MSG;
+        break;
+      }
+
+      /* innodb_rec_per_key() will use index->stat_n_diff_key_vals[] and the
+      value we pass index->table->stat_n_rows. Both are calculated by ANALYZE
+      and by the background stats gathering thread (which kicks in when too
+      much of the table has been changed). In addition, table->stat_n_rows is
+      adjusted with each DML (e.g. ++ on row insert). Those adjustments are not
+      MVCC'ed and not even reversed on rollback. So,
+      index->stat_n_diff_key_vals[] and index->table->stat_n_rows could have
+      been calculated at different time. This is acceptable. */
+      const rec_per_key_t rec_per_key = innodb_rec_per_key(index, j, max_rows);
+      key->set_records_per_key(j, rec_per_key);
+    }
+  }
+}
+
+void ha_innopart::info_low_table_stats(const dict_table_t *ib_table,
+                                       ulint &stat_clustered_index_size,
+                                       ulint &stat_sum_of_other_index_sizes,
+                                       uint64_t &stat_n_rows) const {
+  ut_ad(ib_table->stat_initialized);
+
+  stat_n_rows = ib_table->stat_n_rows;
+  stat_clustered_index_size += ib_table->stat_clustered_index_size;
+  stat_sum_of_other_index_sizes += ib_table->stat_sum_of_other_index_sizes;
 }
 
 int ha_innopart::optimize(THD *, HA_CHECK_OPT *) {
@@ -3919,7 +3940,7 @@ int ha_innopart::repair(THD *thd, HA_CHECK_OPT *repair_opt) {
   push_warning_printf(thd, Sql_condition::SL_WARNING, ER_ILLEGAL_HA,
                       "Only moving rows from wrong partition to correct"
                       " partition is supported,"
-                      " repairing InnoDB indexes is not yet supported!");
+                      " repairing InnoDB indexes is not supported!");
 #endif
 
   /* Only repair partitions for MEDIUM or EXTENDED options. */
@@ -4139,6 +4160,66 @@ int ha_innopart::cmp_ref(const uchar *ref1, const uchar *ref2) const {
   cmp = static_cast<int>(uint2korr(ref1)) - static_cast<int>(uint2korr(ref2));
 
   return (cmp);
+}
+
+int ha_innopart::bulk_load_end(THD *thd, void *load_ctx, bool is_error) {
+  int error = ha_innobase::bulk_load_end(thd, load_ctx, is_error);
+
+  if (error != 0 || is_error) {
+    return error;
+  }
+
+  update_thd(thd);
+  trx_t *trx = m_prebuilt->trx;
+  trx_start_if_not_started(trx, false, UT_LOCATION_HERE);
+  TrxInInnoDB trx_in_innodb(trx);
+
+  auto saved_table = m_prebuilt->table;
+
+  const uint part_id = m_part_info->get_first_used_partition();
+
+  if (part_id == MY_BIT_NONE) {
+    m_prebuilt->table = saved_table;
+    return error;
+  }
+
+  ut_ad(m_part_info->get_next_used_partition(part_id) == MY_BIT_NONE);
+
+  if (Partition_helper::check_misplaced_rows(part_id, false) != 0) {
+    m_prebuilt->table = m_part_share->get_table_part(part_id);
+    std::stringstream ss;
+    ss << "Found misplaced row(s) in partition '"
+       << m_part_share->get_partition_name(part_id) << "' after bulk load";
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), table_share->table_name.str,
+             ss.str().c_str());
+    error = HA_ERR_GENERIC;
+  }
+
+  m_prebuilt->table = saved_table;
+
+  return error;
+}
+
+int ha_innopart::bulk_load_preserve_auto_increment(
+    ulonglong auto_increment_value) {
+  const int error =
+      ha_innobase::bulk_load_preserve_auto_increment(auto_increment_value);
+  if (error != 0 || table->found_next_number_field == nullptr) {
+    return error;
+  }
+
+  dict_table_t *innodb_table = m_prebuilt->table;
+  dict_table_autoinc_lock(innodb_table);
+  const uint64_t next_auto_increment = dict_table_autoinc_read(innodb_table);
+  dict_table_autoinc_unlock(innodb_table);
+
+  lock_auto_increment();
+  m_part_share->next_auto_inc_val =
+      std::max<ulonglong>(m_part_share->next_auto_inc_val, next_auto_increment);
+  m_part_share->auto_inc_initialized = true;
+  unlock_auto_increment();
+
+  return 0;
 }
 
 void ha_innopart::clear_blob_heaps() {

@@ -1,6 +1,7 @@
 ################################################################################
 #
-# Exercise redo encryption while crash recovery applies a change-buffer merge.
+# Exercise redo encryption across crash recovery and a post-recovery
+# change-buffer merge.
 #
 # Parameters:
 #
@@ -83,9 +84,18 @@ COMMIT;
 --replace_result $PLUGIN_DIR_OPT --plugin-dir=PLUGIN_DIR_OPT
 --source include/start_mysqld.inc
 
-# Verify that recovery applied the buffered operations before t2 is accessed
-# after the restart.
-SELECT COUNT(*) = 2 AS ibuf_counters_increased_during_recovery
+# Change-buffer merges are disabled during redo recovery, so both counters
+# remain zero.
+SELECT COUNT(*) = 2 AS ibuf_counters_unchanged_during_recovery
+FROM INFORMATION_SCHEMA.INNODB_METRICS
+WHERE NAME IN ('ibuf_merges_delete_mark', 'ibuf_merges_insert')
+AND COUNT = 0;
+
+# Force the pending buffered operations to be applied after recovery.
+SELECT COUNT(*) FROM t2 FORCE INDEX (b)
+WHERE b = REPEAT('x', 16);
+
+SELECT COUNT(*) = 2 AS ibuf_counters_increased_after_foreground_access
 FROM INFORMATION_SCHEMA.INNODB_METRICS
 WHERE NAME IN ('ibuf_merges_delete_mark', 'ibuf_merges_insert')
 AND COUNT > 0;

@@ -70,14 +70,22 @@ SET(TESTS
   test_vt100.cc
   test_string_utils.cc
   test_process_launcher.cc
-  test_tcp_address.cc
   test_config_builder.cc
   test_event_state_tracker.cc
   test_config_option.cc
   test_hexify.cc
   test_configuration_update_schema.cc
   test_dynamic_config.cc
+  test_destination.cc
+  test_plugin_state.cc
+  test_tls_reload_component.cc
 )
+
+IF(NOT SOLARIS)
+  LIST(APPEND TESTS
+    test_secure_memory_pool.cc
+  )
+ENDIF()
 
 FOREACH(TEST ${TESTS})
   ADD_HARNESS_TEST_FILE(${TEST} MODULE ${TEST_MODULE}
@@ -86,6 +94,7 @@ FOREACH(TEST ${TESTS})
     INCLUDE_DIRS ${MySQLRouter_SOURCE_DIR}/src/harness/tests/include/
     INCLUDE_DIRS ${MySQLRouter_SOURCE_DIR}/tests/
     LIB_DEPENDS test-helpers;harness_stdx)
+  # Warning at googletest-1.14.0/googletest/include/gtest/gtest.h:1379
   IF(MY_COMPILER_IS_GNU AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15)
     ROUTERTEST_GET_TARGET(T ${TEST} "${TEST_MODULE}")
     TARGET_COMPILE_OPTIONS(${T} PRIVATE "-Wno-error=free-nonheap-object")
@@ -96,12 +105,13 @@ ENDFOREACH()
 SET(TESTS
   test_keyring.cc
   test_keyring_manager.cc
+  test_secure_string.cc
 )
 
 FOREACH(TEST ${TESTS})
   ADD_HARNESS_TEST_FILE(${TEST} MODULE ${TEST_MODULE}
     INCLUDE_DIRS ${MySQLRouter_SOURCE_DIR}/src/harness/shared/include/
-    LIB_DEPENDS test-helpers;OpenSSL::SSL OpenSSL::Crypto)
+    LIB_DEPENDS test-helpers;OpenSSL::SSL;OpenSSL::Crypto;mysys)
 ENDFOREACH()
 
 SET(TESTS
@@ -113,7 +123,7 @@ FOREACH(TEST ${TESTS})
     INCLUDE_DIRS ${MySQLRouter_SOURCE_DIR}/src/harness/shared/include/
     INCLUDE_DIRS ${MySQLRouter_SOURCE_DIR}/src/harness/include/
     INCLUDE_DIRS ${MySQLRouter_BINARY_DIR}/src/harness/include/
-    LIB_DEPENDS harness_tls;test-helpers;OpenSSL::SSL;OpenSSL::Crypto)
+    LIB_DEPENDS harness_tls;test-helpers)
 ENDFOREACH()
 
 SET(TESTS
@@ -192,7 +202,7 @@ MYSQL_ADD_EXECUTABLE(net_ts_connect net_ts_connect.cc
 MYSQL_ADD_EXECUTABLE(net_ts_accept net_ts_accept.cc
   COMPONENT Router
   SKIP_INSTALL
-  LINK_LIBRARIES harness_net_ts
+  LINK_LIBRARIES harness_net_ts harness-library
   )
 
 MYSQL_ADD_EXECUTABLE(net_ts_forward net_ts_forward.cc

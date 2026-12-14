@@ -75,6 +75,7 @@ SET(GCS_XCOM_TESTS
   xcom/gcs_xcom_xcom_transport
   xcom/gcs_xcom_communication_protocol_changer
   xcom/gcs_xcom_xcom_cache
+  xcom/gcs_xcom_stale_reservation
   xcom/gcs_xcom_control_interface
   xcom/gcs_xcom_view_identifier
   xcom/gcs_message_stage_fragmentation
@@ -115,7 +116,7 @@ FOREACH(tpath ${GCS_INTERFACE_TESTS} ${GCS_XCOM_TESTS})
     # Suppress linker warnings arising from linking to mysqlgcs and mysys
     # LNK4217: symbol 'symbol' defined in 'f1.obj' is imported by 'f2.obj'...
     # LNK4286: symbol 'symbol' defined in 'f1.obj' is imported by 'f2.obj'
-    MY_TARGET_LINK_OPTIONS(${test}-t "/ignore:4217 /ignore:4286")
+    TARGET_LINK_OPTIONS(${test}-t PRIVATE /ignore:4217 /ignore:4286)
   ENDIF()
 ENDFOREACH()
 

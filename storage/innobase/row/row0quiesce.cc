@@ -37,8 +37,11 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "dd/cache/dictionary_client.h"
 #include "sql/dd/dictionary.h"
 #include "sql/dd/types/column_type_element.h"
+#include "sql/debug_sync.h"
 
+#include "clone0clone.h"
 #include "dict0dd.h"
+#include "fil0pages_persistence_interface.h"
 #include "fsp0sysspace.h"
 #include "ha_prototypes.h"
 #include "ibuf0ibuf.h"
@@ -479,26 +482,26 @@ of dict_col_t default value part if exists.
     }
 
     /* Write column's INSTANT metadata */
-    uint32_t cfg_version = IB_EXPORT_CFG_VERSION_V7;
+    uint32_t cfg_version = IB_EXPORT_CFG_VERSION_V8;
     DBUG_EXECUTE_IF("ib_export_use_cfg_version_3",
                     cfg_version = IB_EXPORT_CFG_VERSION_V3;);
     DBUG_EXECUTE_IF("ib_export_use_cfg_version_99",
                     cfg_version = IB_EXPORT_CFG_VERSION_V99;);
-    if (cfg_version >= IB_EXPORT_CFG_VERSION_V7) {
-      byte row[2 + sizeof(uint32_t)];
+    if (cfg_version >= IB_EXPORT_CFG_VERSION_V8) {
+      byte row[2 * sizeof(row_version_t) + sizeof(uint32_t)];
       byte *ptr = row;
 
       /* version added */
-      byte value =
-          col->is_instant_added() ? col->get_version_added() : UINT8_UNDEFINED;
-      mach_write_to_1(ptr, value);
-      ptr++;
+      row_version_t value = col->is_instant_added() ? col->get_version_added()
+                                                    : INVALID_ROW_VERSION;
+      mach_write_to_2(ptr, value);
+      ptr += 2;
 
       /* version dropped */
       value = col->is_instant_dropped() ? col->get_version_dropped()
-                                        : UINT8_UNDEFINED;
-      mach_write_to_1(ptr, value);
-      ptr++;
+                                        : INVALID_ROW_VERSION;
+      mach_write_to_2(ptr, value);
+      ptr += 2;
 
       /* physical position */
       mach_write_to_4(ptr, col->get_phy_pos());
@@ -544,7 +547,7 @@ of dict_col_t default value part if exists.
   byte value[sizeof(uint32_t)];
 
   /* Write the current meta-data version number. */
-  uint32_t cfg_version = IB_EXPORT_CFG_VERSION_V7;
+  uint32_t cfg_version = IB_EXPORT_CFG_VERSION_V8;
   DBUG_EXECUTE_IF("ib_export_use_cfg_version_3",
                   cfg_version = IB_EXPORT_CFG_VERSION_V3;);
   DBUG_EXECUTE_IF("ib_export_use_cfg_version_99",
@@ -954,7 +957,7 @@ void row_quiesce_table_start(dict_table_t *table, trx_t *trx) {
       mutex_enter(&master_key_id_mutex);
     }
 
-    buf_LRU_flush_or_remove_pages(table->space, BUF_REMOVE_FLUSH_WRITE, trx);
+    pages_persistence->persist_tablespace(table->space, trx);
 
     if (dd_is_table_in_encrypted_tablespace(table)) {
       mutex_exit(&master_key_id_mutex);
@@ -962,15 +965,19 @@ void row_quiesce_table_start(dict_table_t *table, trx_t *trx) {
 
     if (trx_is_interrupted(trx)) {
       ib::warn(ER_IB_MSG_1018) << "Quiesce aborted!";
-
-    } else if (row_quiesce_write_cfg(table, trx->mysql_thd) != DB_SUCCESS) {
-      ib::warn(ER_IB_MSG_1019) << "There was an error writing to the"
-                                  " meta data file";
-    } else if (row_quiesce_write_cfp(table, trx->mysql_thd) != DB_SUCCESS) {
-      ib::warn(ER_IB_MSG_1020) << "There was an error writing to the"
-                                  " encryption info file";
     } else {
-      ib::info(ER_IB_MSG_1021) << "Table " << table->name << " flushed to disk";
+      ut_ad_eq(buf_flush_get_dirty_pages_count_for_space(table->space), 0);
+
+      if (row_quiesce_write_cfg(table, trx->mysql_thd) != DB_SUCCESS) {
+        ib::warn(ER_IB_MSG_1019) << "There was an error writing to the"
+                                    " meta data file";
+      } else if (row_quiesce_write_cfp(table, trx->mysql_thd) != DB_SUCCESS) {
+        ib::warn(ER_IB_MSG_1020) << "There was an error writing to the"
+                                    " encryption info file";
+      } else {
+        ib::info(ER_IB_MSG_1021)
+            << "Table " << table->name << " flushed to disk";
+      }
     }
   } else {
     ib::warn(ER_IB_MSG_1022) << "Quiesce aborted!";
@@ -1027,6 +1034,7 @@ void row_quiesce_table_complete(dict_table_t *table, trx_t *trx) {
   }
 
   if (trx_purge_state() != PURGE_STATE_DISABLED) {
+    clone_sys->get_gtid_persistor().wait_flush(false, false, nullptr);
     trx_purge_run();
   }
 
@@ -1101,7 +1109,12 @@ dberr_t row_quiesce_set_state(
 
   dict_table_x_lock_indexes(table);
 
+  DEBUG_SYNC_C("before_purge_run");
+
   if (trx_purge_state() != PURGE_STATE_DISABLED) {
+    // Just do the purge run without GTIDs flush. In some rare cases waiting
+    // for GTIDs flush to complete when dict_sys->mutex is already acquired
+    // and DDL is running. See i.e. Bug #110485.
     trx_purge_run();
   }
 

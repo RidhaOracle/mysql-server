@@ -64,9 +64,11 @@ class Sdi_rcontext;
 class Sdi_wcontext;
 
 static const std::set<String_type> default_valid_option_keys = {
-    "column_format", "geom_type", "interval_count",
-    "not_secondary", "storage",   "treat_bit_as_char",
-    "is_array",      "gipk" /* generated implicit primary key column */};
+    "column_format",  "geom_type",
+    "interval_count", "not_secondary",
+    "storage",        "treat_bit_as_char",
+    "is_array",       "gipk" /* generated implicit primary key column */,
+    "masking_policy"};
 
 ///////////////////////////////////////////////////////////////////////////
 // Column_impl implementation.
@@ -147,8 +149,7 @@ bool Column_impl::validate() const {
     return true;
   }
 
-  if ((type() == enum_column_types::ENUM ||
-       type() == enum_column_types::ENUM) &&
+  if ((type() == enum_column_types::ENUM || type() == enum_column_types::SET) &&
       m_elements.empty()) {
     my_error(ER_INVALID_DD_OBJECT, MYF(0), DD_table::instance().name().c_str(),
              "There are no elements supplied.");

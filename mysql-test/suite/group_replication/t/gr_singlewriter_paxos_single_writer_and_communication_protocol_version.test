@@ -45,11 +45,15 @@ SET SESSION sql_log_bin = 1;
 
 --let $rpl_connection_name= server1
 --source include/connection.inc
+
+--let $_group_replication_single_leader_s1= `SELECT @@GLOBAL.group_replication_paxos_single_leader`
 --eval SET GLOBAL group_replication_paxos_single_leader = "OFF"
 --source include/start_and_bootstrap_group_replication.inc
 
 --let $rpl_connection_name= server2
 --source include/connection.inc
+
+--let $_group_replication_single_leader_s2= `SELECT @@GLOBAL.group_replication_paxos_single_leader`
 --eval SET GLOBAL group_replication_paxos_single_leader = "OFF"
 --source include/start_group_replication.inc
 
@@ -67,13 +71,16 @@ SET SESSION sql_log_bin = 1;
 
 --let $rpl_connection_name= server3
 --source include/connection.inc
+
+--let $_group_replication_single_leader_s3= `SELECT @@GLOBAL.group_replication_paxos_single_leader`
+
 --eval SET GLOBAL group_replication_paxos_single_leader = "ON"
 
 # Verify that START fails for group_replication
 --replace_result $group_replication_group_name GROUP_REPLICATION_GROUP_NAME
 --eval SET GLOBAL group_replication_group_name= "$group_replication_group_name"
 
---disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT,ER_WARN_DEPRECATED_SYNTAX ONCE
+--disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT ONCE
 --error ER_GROUP_REPLICATION_CONFIGURATION
 START GROUP_REPLICATION;
 
@@ -119,7 +126,7 @@ let $wait_condition=SELECT COUNT(*)=3 FROM performance_schema.replication_group_
 --replace_result $group_replication_group_name GROUP_REPLICATION_GROUP_NAME
 --eval SET GLOBAL group_replication_group_name= "$group_replication_group_name"
 
---disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT,ER_WARN_DEPRECATED_SYNTAX ONCE
+--disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT ONCE
 --error ER_GROUP_REPLICATION_CONFIGURATION
 START GROUP_REPLICATION;
 
@@ -183,14 +190,17 @@ START GROUP_REPLICATION;
 
 --let $rpl_connection_name= server3
 --source include/connection.inc
---eval SET GLOBAL group_replication_paxos_single_leader = "OFF"
+--replace_result $_group_replication_single_leader_s3 PAXOS_SINGLE_LEADER
+--eval SET GLOBAL group_replication_paxos_single_leader = $_group_replication_single_leader_s3
 
 --let $rpl_connection_name= server2
 --source include/connection.inc
---eval SET GLOBAL group_replication_paxos_single_leader = "OFF"
+--replace_result $_group_replication_single_leader_s2 PAXOS_SINGLE_LEADER
+--eval SET GLOBAL group_replication_paxos_single_leader = $_group_replication_single_leader_s2
 
 --let $rpl_connection_name= server1
 --source include/connection.inc
---eval SET GLOBAL group_replication_paxos_single_leader = "OFF"
+--replace_result $_group_replication_single_leader_s1 PAXOS_SINGLE_LEADER
+--eval SET GLOBAL group_replication_paxos_single_leader = $_group_replication_single_leader_s1
 
 --source include/group_replication_end.inc

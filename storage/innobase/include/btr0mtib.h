@@ -36,15 +36,20 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef btr0mtib_h
 #define btr0mtib_h
 
-#include <stddef.h>
+#include <cstddef>
 #include <vector>
 
+#include "api0api.h"
 #include "btr0load.h"
 #include "ddl0impl-compare.h"
 #include "dict0dict.h"
+#include "lob0bulk.h"
+#include "lob0lob.h"
 #include "page0cur.h"
+#include "row0mysql.h"
 #include "ut0class_life_cycle.h"
 #include "ut0new.h"
+#include "ut0object_cache.h"
 
 /* The Btree_multi namespace is used for multi-threaded parallel index build. */
 namespace Btree_multi {
@@ -53,6 +58,12 @@ namespace Btree_multi {
 class Page_load;
 class Btree_load;
 struct Page_stat;
+
+using Blob_context = void *;
+
+namespace bulk {
+class Blob_inserter;
+}  // namespace bulk
 
 /** Allocate, use, manage and flush one extent pages (FSP_EXTENT_SIZE). */
 struct Page_extent {
@@ -77,6 +88,8 @@ struct Page_extent {
   /** All the page loaders of the used pages. */
   std::vector<Page_load *> m_page_loads;
 
+  bool is_btree_load_nullptr() const { return m_btree_load == nullptr; }
+
  public:
   /** Create an object of type Page_extent in the heap. */
   static Page_extent *create(Btree_load *btree_load, const bool is_leaf,
@@ -95,7 +108,13 @@ struct Page_extent {
 
   /** Calculate the number of used pages.
   return the number of used pages. */
-  size_t used_pages() const { return m_page_loads.size(); }
+  size_t used_pages() const { return m_page_no - m_range.first; }
+
+  void get_page_numbers(std::vector<page_no_t> &page_numbers) const;
+
+  /** Get the index of the first unused page load.
+  @return index of the first unused page load. */
+  size_t last() const { return m_page_no - m_range.first; }
 
   /** Check if the range is valid.
   @return true if the range is valid, false otherwise. */
@@ -105,6 +124,20 @@ struct Page_extent {
     return (m_range.first == FIL_NULL) && (m_range.second == FIL_NULL);
   }
 
+ public:
+  /** Member of Page_extent. The index of page_load objects in the m_page_loads
+  corresponds to the page_no in the m_range.  Here, check if a page_no already
+  has a Page_load object.
+  @param[in]  page_no  page_no for which we are looking for Page_load obj.
+  @return Page_load object if available, nullptr otherwise. */
+  Page_load *get_page_load(page_no_t page_no);
+
+  /** Member of Page_extent. Associate the given page_no and the page load
+  object.
+  @param[in]  page_no  page number to associate.
+  @param[in]  page_load  page load object to associate. */
+  void set_page_load(page_no_t page_no, Page_load *page_load);
+
   Page_range_t pages_to_free() const;
 
   /** Initialize the next page number to be allocated. The page range should
@@ -112,11 +145,16 @@ struct Page_extent {
   void init();
 
   /** Check if no more pages are there to be used.
-  @return true if the page extent is completed used.
+  @return true if the page extent is completely used.
   @return false if the page extent has more pages to be used. */
   bool is_fully_used() const { return m_page_no == m_range.second; }
-  bool is_page_loads_full() const {
-    return m_page_loads.size() == (m_range.second - m_range.first);
+
+  /** Check if there are any pages used.
+  @return true if at least one page is used.
+  @return false if no pages are used in this extent.*/
+  bool is_any_used() const {
+    ut_ad(m_page_no == m_range.first || m_page_loads.size() > 0);
+    return m_page_no > m_range.first;
   }
 
  public:
@@ -129,10 +167,8 @@ struct Page_extent {
   /** Flush the used pages to disk. It also frees the unused pages back to the
   segment.
   @param[in,out] node space file node
-  @param[in,out] iov vector IO array
-  @param[in] iov_size vector IO array size
   @return On success, return DB_SUCCESS. */
-  dberr_t flush(fil_node_t *node, void *iov, size_t iov_size);
+  dberr_t flush(fil_node_t *node);
 
   /** Flush one page at a time.  This can be used when scatter/gather i/o is
   not available for use.
@@ -144,20 +180,14 @@ struct Page_extent {
   API (either bulk_flush_win() on Windows or bulk_flush_linux() on other
   operating systems.
   @param[in,out] node space file node
-  @param[in,out] iov vector IO array
-  @param[in] iov_size vector IO array size
   @return DB_SUCCESS on success, error code on failure. */
-  dberr_t bulk_flush(fil_node_t *node, void *iov [[maybe_unused]],
-                     size_t iov_size [[maybe_unused]]);
+  dberr_t bulk_flush(fil_node_t *node);
 
 #ifdef UNIV_LINUX
   /** Flush 1 extent pages at a time. Uses pwritev() i/o API.
   @param[in,out] node space file node
-  @param[in,out] iov vector IO array
-  @param[in] iov_size vector IO array size
   @return DB_SUCCESS on success, error code on failure. */
-  dberr_t bulk_flush_linux(fil_node_t *node, struct iovec *iov,
-                           size_t iov_size);
+  dberr_t bulk_flush_linux(fil_node_t *node);
 #endif /* UNIV_LINUX */
 
   /** Free all resources. */
@@ -181,16 +211,34 @@ struct Page_extent {
   /** @return true iff it is a cached extent. */
   bool is_cached() const { return m_is_cached.load(); }
 
-  /** Reaset page load cache to free all. */
+  /** Reset page load cache to free all. */
   void reset_cached_page_loads() { m_next_cached_page_load_index = 0; }
 
  public:
   std::ostream &print(std::ostream &out) const;
 
+  /** Mark that this extent is used for blobs. */
+  void set_blob() { m_is_blob = true; }
+
+  /** Check if this is a blob extent.
+  @return true if it is a blob extent. */
+  bool is_blob() const { return m_is_blob; }
+
+  /** Free the BUF_BLOCK_MEMORY blocks used by this extent. */
+  void free_memory_blocks();
+
+#ifdef UNIV_DEBUG
+  /** True if this extent has been handed over to the bulk flusher. */
+  std::atomic_bool m_is_owned_by_bulk_flusher{false};
+#endif /* UNIV_DEBUG */
+
  private:
-  Btree_load *m_btree_load{};
-  const bool m_is_leaf; /* true if this extent belongs to leaf segment. */
-  /** true iff the the extent is cached. */
+  Btree_load *m_btree_load{nullptr};
+
+  /** true if this extent belongs to leaf segment. */
+  bool m_is_leaf{true};
+
+  /** true iff the extent is cached. */
   std::atomic_bool m_is_cached{false};
   /** true if the cached entry is free to be used. */
   std::atomic_bool m_is_free{true};
@@ -199,10 +247,46 @@ struct Page_extent {
   /** Next cached page load index. */
   size_t m_next_cached_page_load_index{0};
 
+  /** True if this extent is used for blobs. */
+  bool m_is_blob{false};
+
   friend struct Level_ctx;
 };
 
+inline void Page_extent::get_page_numbers(
+    std::vector<page_no_t> &page_numbers) const {
+  for (page_no_t i = m_range.first; i < m_page_no; ++i) {
+    page_numbers.push_back(i);
+  }
+}
+
+inline void Page_extent::set_page_load(page_no_t page_no,
+                                       Page_load *page_load) {
+  ut_ad(page_no >= m_range.first);
+  ut_ad(page_no < m_range.second);
+  const size_t idx = page_no - m_range.first;
+  if (idx == m_page_loads.size()) {
+    m_page_loads.push_back(page_load);
+  } else {
+    ut_ad(idx <= m_page_loads.size());
+    ut_ad(m_page_loads[idx] == nullptr);
+    m_page_loads[idx] = page_load;
+  }
+  ut_ad(m_page_loads.size() > 0);
+}
+
+inline Page_load *Page_extent::get_page_load(page_no_t page_no) {
+  ut_ad(page_no >= m_range.first);
+  ut_ad(page_no < m_range.second);
+  const size_t idx = page_no - m_range.first;
+  if (m_page_loads.empty() || m_page_loads.size() <= idx) {
+    return nullptr;
+  }
+  return m_page_loads[idx];
+}
+
 inline Page_extent::~Page_extent() {
+  ut_ad(!m_is_owned_by_bulk_flusher.load());
   m_page_no = FIL_NULL;
   m_range.first = FIL_NULL;
   m_range.second = FIL_NULL;
@@ -243,6 +327,8 @@ inline void Page_extent::reset_range(const Page_range_t &range) {
 
 inline page_no_t Page_extent::alloc() {
   ut_ad(is_valid());
+  ut_ad(!m_is_owned_by_bulk_flusher.load());
+
   if (m_page_no == m_range.second) {
     return FIL_NULL;
   }
@@ -255,6 +341,7 @@ inline void Page_extent::init() {
   ut_ad(m_range.first != FIL_NULL);
   ut_ad(m_range.second != FIL_NULL);
   m_page_no = m_range.first;
+  m_page_loads.reserve(page_count());
 }
 
 inline page_no_t Page_extent::page_count() const {
@@ -396,14 +483,15 @@ class Bulk_extent_allocator {
   ~Bulk_extent_allocator() { stop(); }
 
   /** Check size and set extent allocator size parameters
-  @param[in] table Innodb dictionary table object
+  @param[in] table InnoDB dictionary table object
+  @param[in] index InnoDB index being built.
   @param[in] trx transaction performing bulk load
   @param[in] size total data size to be loaded
   @param[in] num_threads number of concurrent threads
   @param[in] in_pages if true, allocate in pages
   @return tablespace extend size in bytes. */
-  uint64_t init(dict_table_t *table, trx_t *trx, size_t size,
-                size_t num_threads, bool in_pages);
+  uint64_t init(dict_table_t *table, dict_index_t *index, trx_t *trx,
+                size_t size, size_t num_threads, bool in_pages);
 
   /* Start extent allocator thread. */
   void start();
@@ -431,7 +519,7 @@ class Bulk_extent_allocator {
 
   struct Extent_cache {
     /** Initialize cache.
-    @param[in] max_range miaximum number of extents to cache. */
+    @param[in] max_range maximum number of extents to cache. */
     void init(size_t max_range);
 
     /** @return true if no available extent to consume. */
@@ -472,7 +560,7 @@ class Bulk_extent_allocator {
     std::atomic<size_t> m_num_consumed{0};
   };
 
-  /** Exetent thread executor.
+  /** Extent thread executor.
   @return innodb error code. */
   dberr_t run();
 
@@ -504,6 +592,19 @@ class Bulk_extent_allocator {
   @param[out] range page rannge for the page
   @return innodb error code. */
   dberr_t allocate_page(bool is_leaf, Page_range_t &range);
+
+#ifdef UNIV_DEBUG
+  /** Synchronize a query interruption when a newly allocated range reuses a
+  freed page still present in the buffer pool.
+  @param[in] range newly allocated page range */
+  void debug_sync_reused_freed_page(const Page_range_t &range);
+#endif /* UNIV_DEBUG */
+
+  /** Evict any buffer-pool incarnation of a newly allocated page range.
+  MTIB pages bypass the buffer pool until they are flushed, so an older
+  incarnation must not remain visible while the range is privately owned.
+  @param[in] range newly allocated page range */
+  void evict_allocated_range(const Page_range_t &range);
 
   /** @return true if operation is interrupted. */
   bool is_interrupted();
@@ -550,6 +651,7 @@ class Bulk_extent_allocator {
 
   /** Innodb dictionary table object. */
   dict_table_t *m_table{};
+  dict_index_t *m_index{};
 
   /** Innodb transaction - used for checking interrupt. */
   trx_t *m_trx{};
@@ -563,10 +665,6 @@ class Bulk_flusher {
   /** Thread main function.
   @return innodb error code. */
   dberr_t run();
-
-  /** Check if work is available for the bulk flusher thread.
-  @return true if work is available. */
-  bool is_work_available();
 
   /** Start a new thread to do the flush work.
   @param[in] space_id space for flushing pages to
@@ -588,6 +686,10 @@ class Bulk_flusher {
   /** Wait till the bulk flush thread stops. */
   void wait_to_stop();
 
+  /** Wake the bulk flush thread and wait until all submitted extents have
+  been flushed. */
+  void wait_for_idle();
+
   /** Get the maximum allowed queue size.
   @return the maximum allowed queue size. */
   size_t get_max_queue_size() const { return m_max_queue_size; }
@@ -601,12 +703,18 @@ class Bulk_flusher {
   /** @return error code */
   dberr_t get_error() const;
 
+  void add_to_free_queue(Page_extent *page_extent);
+
+  Page_extent *get_free_extent();
+
  private:
+  /** Move queued work to the queue used exclusively by the bulk flush thread.
+  @return true if work was moved. */
+  bool is_work_available();
+
   /** Do the actual work of flushing.
-  @param[in,out] node space file node
-  @param[in,out] iov vector IO array
-  @param[in] iov_size vector IO array size */
-  void do_work(fil_node_t *node, void *iov, size_t iov_size);
+  @param[in,out] node space file node */
+  void do_work(fil_node_t *node);
 
   /** Check if the bulk flush thread should stop working. */
   bool should_i_stop() const { return m_stop.load(); }
@@ -625,6 +733,16 @@ class Bulk_flusher {
 
   /** Condition variable to wait upon. */
   mutable std::condition_variable m_condition;
+
+  /** Number of queued or in-progress extent flushes, protected by m_mutex. */
+  size_t m_pending_flushes{};
+
+  /** This queue is protected by the m_free_mutex. It is used to cache the
+  Page_extent objects that have been flushed and ready for re-use. */
+  std::vector<Page_extent *> m_free_queue;
+
+  /** This mutex protects the m_free_queue. */
+  mutable std::mutex m_free_mutex;
 
   /** Flag to indicate if the bulk flusher thread should stop. If true, the
   bulk flusher thread will stop after emptying the queue.  If false, the
@@ -676,6 +794,117 @@ class Bulk_flusher {
 #endif /* UNIV_DEBUG */
 };
 
+namespace bulk {
+
+class Blob_handle;
+
+/** Used to insert many blobs into InnoDB. */
+class Blob_inserter {
+ public:
+  /** Constructor.
+  @param[in]  btree_load  the B-tree into which blobs are inserted. */
+  Blob_inserter(Btree_load &btree_load);
+
+  ~Blob_inserter();
+
+  /** Initialize by allocating necessary resources.
+  @return DB_SUCCESS on success or a failure error code. */
+  dberr_t init();
+
+  void finish();
+
+  dberr_t insert_blob(lob::ref_t &ref, const dfield_t *dfield) {
+    Blob_context blob_ctx;
+    dberr_t err = open_blob(blob_ctx, ref);
+    if (err != DB_SUCCESS) {
+      return err;
+    }
+    const byte *data = (const byte *)dfield->data;
+    err = write_blob(blob_ctx, ref, data, dfield->len);
+    if (err != DB_SUCCESS) {
+      return err;
+    }
+    return close_blob(blob_ctx, ref);
+  }
+
+  /** Create a blob.
+  @param[out]  blob_ctx  pointer to an opaque object representing a blob.
+  @param[out]  ref       blob reference to be placed in the record.
+  @return DB_SUCCESS on success or a failure error code. */
+  dberr_t open_blob(Blob_context &blob_ctx, lob::ref_t &ref);
+
+  /** Write data into the blob.
+  @param[in]  blob_ctx  pointer to blob into which data is written.
+  @param[out] ref       blob reference to be placed in the record.
+  @param[in]  data      buffer containing data to be written
+  @param[in]  len       length of the data to be written.
+  @return DB_SUCCESS on success or a failure error code. */
+  dberr_t write_blob(Blob_context blob_ctx, lob::ref_t &ref, const byte *data,
+                     size_t len);
+
+  /** Indicate that the blob has been completed, so that resources can be
+  removed, and as necessary flushing can be done.
+  @param[in]  blob_ctx  pointer to blob which has been completely written.
+  @param[out] ref       a blob ref object.
+  @return DB_SUCCESS on success or a failure error code. */
+  dberr_t close_blob(Blob_context blob_ctx, lob::ref_t &ref);
+
+  /** Allocate a LOB first page
+  @return a LOB first page. */
+  Page_load *alloc_first_page();
+
+  /** Allocate a data page
+  @return a LOB data page. */
+  Page_load *alloc_data_page();
+
+  /** Allocate a LOB index page.
+  @return a LOB index page. */
+  Page_load *alloc_index_page();
+
+  /** Get the current transaction id.
+  @return the current transaction id. */
+  trx_id_t get_trx_id() const;
+
+  bool verify_blob_context(Blob_context ctx) const {
+    return ctx == m_blob_handle.get();
+  }
+
+ private:
+  Page_load *alloc_page_from_extent(Page_extent *&m_page_extent);
+
+  Page_extent *alloc_free_extent();
+
+  Btree_load &m_btree_load;
+
+  /** Page extent from which to allocate first pages of blobs.
+  @ref lob::bulk::first_page_t. */
+  Page_extent *m_page_extent_first{nullptr};
+
+  Page_range_t m_page_range_first;
+
+  /** Page extent from which to allocate data pages of blobs.
+  @ref lob::bulk::data_page_t. */
+  Page_extent *m_page_extent_data{nullptr};
+
+  /** Page extent from which to allocate index pages of blobs.
+  @ref lob::bulk::node_page_t. */
+  std::list<Page_extent *> m_index_extents;
+
+  /** The current blob being inserted. */
+  Blob_context m_blob{nullptr};
+
+  /** Cache of Page_load objects. */
+  ut::Object_cache<Page_load> m_page_load_cache;
+
+  /** Cache of Page_extent objects. */
+  ut::Object_cache<Page_extent> m_page_extent_cache;
+
+  /** Only one blob handle per sub-tree */
+  ut::unique_ptr<Blob_handle> m_blob_handle;
+};
+
+} /* namespace bulk */
+
 /** @note We should call commit(false) for a Page_load object, which is not in
 m_page_loaders after page_commit, and we will commit or abort Page_load
 objects in function "finish". */
@@ -684,10 +913,43 @@ class Btree_load : private ut::Non_copyable {
   /** Merge multiple Btree_load sub-trees together. */
   class Merger;
 
+  /** Class used to read the target table when the table is not empty. We bulk
+  load into a duplicate and migrate the data into it. */
+  class Table_reader;
+
+  dberr_t insert_blob(lob::ref_t &ref, const dfield_t *dfield) {
+    return m_full_blob_inserter.insert_blob(ref, dfield);
+  }
+
+  /** Create a blob.
+  @param[out]  blob_ctx  pointer to an opaque object representing a blob.
+  @param[out]  ref       blob reference to be placed in the record.
+  @return DB_SUCCESS on success or a failure error code. */
+  dberr_t open_blob(Blob_context &blob_ctx, lob::ref_t &ref) {
+    return m_blob_inserter.open_blob(blob_ctx, ref);
+  }
+
+  /** Write data into the blob.
+  @param[in]  blob_ctx  pointer to blob into which data is written.
+  @param[in,out] ref    blob reference of the current blob
+  @param[in]  data      buffer containing data to be written
+  @param[in]  len       length of the data to be written.
+  @return DB_SUCCESS on success or a failure error code. */
+  dberr_t write_blob(Blob_context blob_ctx, lob::ref_t &ref, const byte *data,
+                     size_t len) {
+    return m_blob_inserter.write_blob(blob_ctx, ref, data, len);
+  }
+
+  /** Indicate that the blob has been completed, so that resources can be
+  removed, and as necessary flushing can be done.
+  @param[in]  blob_ctx  pointer to blob which has been completely written.
+  @param[out] ref   blob reference of the closed blob.
+  @return DB_SUCCESS on success or a failure error code. */
+  dberr_t close_blob(Blob_context blob_ctx, lob::ref_t &ref) {
+    return m_blob_inserter.close_blob(blob_ctx, ref);
+  }
+
  public:
-  using Page_loader_ptr = ut::unique_ptr<Page_load>;
-  using Page_loaders =
-      std::vector<Page_loader_ptr, ut::allocator<Page_loader_ptr>>;
   using Level_ctxs = std::vector<Level_ctx *, ut::allocator<Level_ctx *>>;
 
   /** Helper to set wait callbacks for the current scope. */
@@ -735,6 +997,7 @@ class Btree_load : private ut::Non_copyable {
   void track_page_flush(page_no_t page_no) {
     m_bulk_flusher.m_flushed_page_nos.push_back(page_no);
   }
+
 #endif /* UNIV_DEBUG */
 
   /** Check if the index build operation has been interrupted.
@@ -744,6 +1007,8 @@ class Btree_load : private ut::Non_copyable {
   /** Trigger flusher thread and check for error.
   @return Innodb error code. */
   dberr_t trigger_flusher() const { return m_bulk_flusher.check_and_notify(); }
+
+  bool is_pk() const { return m_index->is_clustered(); }
 
   /** Get the index object.
   @return index object. */
@@ -765,6 +1030,8 @@ class Btree_load : private ut::Non_copyable {
   /** Get the transaction id.
   @return the transaction id. */
   trx_id_t get_trx_id() const;
+
+  Flush_observer *get_flush_observer() const;
 
   /** Btree bulk load finish. We commit the last page in each level
   and copy the last page in top level to the root page of the index
@@ -943,6 +1210,9 @@ class Btree_load : private ut::Non_copyable {
                       irrespective of whether it is fully used or not. */
   void add_to_bulk_flusher(bool finish = false);
 
+  /** Add blob extents to the bulk flusher and wait till they are flushed. */
+  void add_blobs_to_bulk_flusher();
+
   /** Add the given page extent object to the bulk flusher.
   @param[in]  page_extent the extent to be flushed. */
   void add_to_bulk_flusher(Page_extent *page_extent);
@@ -964,6 +1234,12 @@ class Btree_load : private ut::Non_copyable {
   disable doing it again. */
   void disable_check_order() { m_check_order = false; }
 
+  Bulk_extent_allocator &get_extent_allocator() { return m_allocator; }
+
+  bool verify_blob_context(Blob_context ctx) const {
+    return m_blob_inserter.verify_blob_context(ctx);
+  }
+
  private:
   /** Page allocation type. We allocate in extents by default. */
   Bulk_extent_allocator::Type m_alloc_type =
@@ -983,13 +1259,9 @@ class Btree_load : private ut::Non_copyable {
   /** Root page level */
   size_t m_root_level{};
 
- private:
   /** Context information for each level of the B-tree.  The leaf level is at
   m_level_ctxs[0]. */
   Level_ctxs m_level_ctxs{};
-
-  /* Dedicated thread to flush pages. */
-  Bulk_flusher m_bulk_flusher;
 
   /** Reference to global extent allocator. */
   Bulk_extent_allocator &m_allocator;
@@ -1021,14 +1293,30 @@ class Btree_load : private ut::Non_copyable {
 
   /* End wait callback function. */
   Wait_callbacks::Function m_fn_wait_end;
+
+  /** Blob inserter to handle the externally stored fields of InnoDB.  This
+  is used when blobs are inserted using multiple calls like open_blob(),
+  write_blob() and close_blob(). */
+  bulk::Blob_inserter m_blob_inserter;
+
+  /** Need another blob inserter to store blobs with a single call using
+  insert_blob() */
+  bulk::Blob_inserter m_full_blob_inserter;
+
+  /* Dedicated thread to flush pages. */
+  Bulk_flusher m_bulk_flusher;
+
+  friend class bulk::Blob_inserter;
 };
 
 class Btree_load::Merger {
  public:
   using Btree_loads = std::vector<Btree_load *, ut::allocator<Btree_load *>>;
 
-  Merger(Btree_loads &loads, dict_index_t *index, trx_t *trx)
-      : m_btree_loads(loads),
+  Merger(const size_t n_threads, Btree_loads &loads, dict_index_t *index,
+         const trx_t *trx)
+      : m_n_threads(n_threads),
+        m_btree_loads(loads),
         m_index(index),
         m_trx(trx),
         m_tuple_heap(2048, UT_LOCATION_HERE) {}
@@ -1079,6 +1367,9 @@ class Btree_load::Merger {
   void link_right_sibling(const page_no_t l_page_no, const page_no_t r_page_no);
 
  private:
+  /** Number of loader threads. */
+  const size_t m_n_threads;
+
   /** Refernce to the subtrees to be merged. */
   Btree_loads &m_btree_loads;
 
@@ -1086,7 +1377,7 @@ class Btree_load::Merger {
   dict_index_t *m_index{};
 
   /** Transaction making the changes. */
-  trx_t *m_trx{};
+  const trx_t *m_trx{};
 
   /** Memory heap to store node pointers. */
   Scoped_heap m_tuple_heap{};
@@ -1163,6 +1454,10 @@ class Page_load : private ut::Non_copyable {
   @param[in]  trx_id  the transaction id to used. */
   void set_trx_id(const trx_id_t trx_id) { m_trx_id = trx_id; }
 
+  /** Get the current transaction identifier.
+  @return the current transaction identifier.*/
+  trx_id_t get_trx_id() const { return m_trx_id; }
+
   /** Set the flush observer.
   @param[in]  observer the flush observer object to use. */
   void set_flush_observer(Flush_observer *observer) {
@@ -1187,6 +1482,13 @@ class Page_load : private ut::Non_copyable {
   [[nodiscard]] dberr_t init() noexcept;
   [[nodiscard]] dberr_t init_mem(const page_no_t new_page_no,
                                  Page_extent *page_extent) noexcept;
+
+  /** Initialize a memory block to be used for storing blobs.
+  @param[in]  page_no  the page number to be set in the memory block.
+  @param[in]  page_extent  extent to which this page belongs.
+  @return DB_SUCCESS on success, error code on failure.*/
+  [[nodiscard]] dberr_t init_mem_blob(const page_no_t page_no,
+                                      Page_extent *page_extent) noexcept;
 
   /** Allocate a page for this Page_load object.
   @return DB_SUCCESS on success, error code on failure. */
@@ -1227,6 +1529,11 @@ class Page_load : private ut::Non_copyable {
   [[nodiscard]] bool need_ext(const dtuple_t *tuple,
                               size_t rec_size) const noexcept;
 
+  /** Store externally the first possible field of the given tuple.
+  @return true if a field was stored externally, false if it was not possible
+  to store any of the fields externally. */
+  [[nodiscard]] bool make_ext(dtuple_t *tuple);
+
   /** Get node pointer
   @return node pointer */
   [[nodiscard]] dtuple_t *get_node_ptr() noexcept;
@@ -1265,8 +1572,10 @@ class Page_load : private ut::Non_copyable {
   @return true	if space is available */
   [[nodiscard]] inline bool is_space_available(size_t rec_size) const noexcept;
 
-  /** Get page no */
+  /** Get the page number of this page load object.
+  @return the page number of this page load object. */
   [[nodiscard]] page_no_t get_page_no() const noexcept { return m_page_no; }
+
   [[nodiscard]] page_id_t get_page_id() const noexcept {
     return m_block->page.id;
   }
@@ -1436,7 +1745,7 @@ class Page_load : private ut::Non_copyable {
 
   Page_extent *m_page_extent{};
 
-  /** true iff the the Page load is cached. */
+  /** true iff the Page load is cached. */
   std::atomic_bool m_is_cached{false};
 
   friend class Btree_load;
@@ -1472,13 +1781,13 @@ inline void Page_extent::append(Page_load *page_load) {
   ut_ad(page_load->is_memory());
   ut_ad(page_load->get_page_no() >= m_range.first);
   ut_ad(page_load->get_page_no() < m_range.second);
-  ut_ad(m_page_loads.size() < FSP_EXTENT_SIZE);
   for (auto &iter : m_page_loads) {
     if (iter->get_page_no() == page_load->get_page_no()) {
       /* Page already appended. Don't append again. */
       return;
     }
   }
+  ut_ad(m_page_loads.size() < FSP_EXTENT_SIZE);
   m_page_loads.push_back(page_load);
 }
 
@@ -1494,7 +1803,9 @@ inline Page_extent::Page_extent(Btree_load *btree_load, const bool is_leaf)
     : m_page_no(FIL_NULL),
       m_range(FIL_NULL, FIL_NULL),
       m_btree_load(btree_load),
-      m_is_leaf(is_leaf) {}
+      m_is_leaf(is_leaf) {
+  IF_DEBUG(m_is_owned_by_bulk_flusher.store(false));
+}
 
 inline Page_extent *Page_extent::create(Btree_load *btree_load,
                                         const bool is_leaf, bool skip_track) {
@@ -1531,6 +1842,18 @@ struct Btree_load_compare {
 void bulk_load_enable_slow_io_debug();
 void bulk_load_disable_slow_io_debug();
 #endif /* UNIV_DEBUG */
+
+inline void Page_extent::free_memory_blocks() {
+  for (auto page_load : m_page_loads) {
+    page_load->free();
+  }
+}
+
+namespace bulk {
+inline trx_id_t Blob_inserter::get_trx_id() const {
+  return m_btree_load.get_trx_id();
+}
+} /* namespace bulk */
 
 } /* namespace Btree_multi */
 

@@ -25,6 +25,11 @@ if(${CMAKE_SYSTEM_NAME} STREQUAL "Android")
 endif()
 target_include_directories(libprotobuf-lite PUBLIC ${protobuf_SOURCE_DIR}/src)
 target_link_libraries(libprotobuf-lite PUBLIC ${protobuf_ABSL_USED_TARGETS})
+if(TARGET absl::throw_delegate AND APPLE)
+    target_link_options(libprotobuf-lite PRIVATE
+        "-Wl,-force_load,$<TARGET_FILE:absl::throw_delegate>"
+    )
+endif()
 protobuf_configure_target(libprotobuf-lite)
 if(protobuf_BUILD_SHARED_LIBS)
   target_compile_definitions(libprotobuf-lite
@@ -63,11 +68,7 @@ IF(protobuf_BUILD_SHARED_LIBS)
   ENDIF()
 
   IF(WIN32)
-    ADD_CUSTOM_COMMAND(TARGET libprotobuf-lite POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${CMAKE_BINARY_DIR}/library_output_directory/${CMAKE_CFG_INTDIR}/$<TARGET_FILE_NAME:libprotobuf-lite>"
-      "${CMAKE_BINARY_DIR}/runtime_output_directory/${CMAKE_CFG_INTDIR}/$<TARGET_FILE_NAME:libprotobuf-lite>"
-      )
+    COPY_TARGET_DLL_TO_RUNTIME(libprotobuf-lite)
 
     SET_TARGET_PROPERTIES(libprotobuf-lite PROPERTIES
       DEBUG_POSTFIX "-debug")
@@ -81,20 +82,5 @@ IF(protobuf_BUILD_SHARED_LIBS)
     ADD_INSTALL_RPATH(libprotobuf-lite "\$ORIGIN")
   ENDIF()
   INSTALL_PRIVATE_LIBRARY(libprotobuf-lite)
-
-  IF(WITH_ROUTER)
-    IF(APPLE OR WIN32)
-      INSTALL(TARGETS libprotobuf-lite
-        DESTINATION "${ROUTER_INSTALL_PLUGINDIR}" COMPONENT Router
-        )
-    ELSEIF(UNIX)
-      INSTALL(TARGETS libprotobuf-lite
-        LIBRARY
-        DESTINATION "${ROUTER_INSTALL_LIBDIR}"
-        COMPONENT Router
-        NAMELINK_SKIP
-        )
-    ENDIF()
-  ENDIF()
 
 ENDIF()

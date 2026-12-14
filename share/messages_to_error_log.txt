@@ -105,7 +105,7 @@ ER_RPL_GTID_TABLE_CANNOT_OPEN
 ER_SYSTEM_SCHEMA_NOT_FOUND
   eng "System schema directory does not exist."
 
-ER_DD_INIT_UPGRADE_FAILED
+OBSOLETE_ER_DD_INIT_UPGRADE_FAILED
   eng "Error in initializing dictionary, upgrade will do a cleanup and exit"
 
 ER_VIEW_UNKNOWN_CHARSET_OR_COLLATION
@@ -1288,10 +1288,10 @@ ER_RPL_WORKER_ID_IS
   eng "Choosing worker id %lu, the following is going to be %lu"
 
 ER_RPL_INCONSISTENT_TIMESTAMPS_IN_TRX
-  eng "Transaction is tagged with inconsistent logical timestamps: sequence_number (%lld) <= last_committed (%lld)"
+  eng "Transaction %s in file %s is tagged with inconsistent logical timestamps: sequence_number (%lld) <= last_committed (%lld). There may be a bug in how these timestamps were generated. Transaction will be applied in isolation"
 
 ER_RPL_INCONSISTENT_SEQUENCE_NO_IN_TRX
-  eng "Transaction's sequence number is inconsistent with that of a preceding one: sequence_number (%lld) <= previous sequence_number (%lld)"
+  eng "Transaction %s sequence number in file %s is inconsistent with that of a preceding one: sequence_number (%lld) <= previous sequence_number (%lld). There may be a bug in how these timestamps were generated. Transaction will be applied in isolation"
 
 OBSOLETE_ER_RPL_CHANNELS_REQUIRE_TABLES_AS_INFO_REPOSITORIES
   eng "For the creation of replication channels the connection metadata and applier metadata repositories must be set to TABLE"
@@ -3339,7 +3339,7 @@ ER_DD_UPGRADE_VERSION_NOT_SUPPORTED
 ER_DD_UPGRADE_SCHEMA_UNAVAILABLE
   eng "Upgrading the data dictionary failed, temporary schema name '%-.192s' not available."
 
-ER_DD_MINOR_DOWNGRADE
+OBSOLETE_ER_DD_MINOR_DOWNGRADE
   eng "Data dictionary minor downgrade from version '%u' to '%u'."
 
 ER_DD_MINOR_DOWNGRADE_VERSION_NOT_SUPPORTED
@@ -3348,25 +3348,25 @@ ER_DD_MINOR_DOWNGRADE_VERSION_NOT_SUPPORTED
 ER_DD_NO_VERSION_FOUND
   eng "No data dictionary version number found."
 
-ER_THREAD_POOL_NOT_SUPPORTED_ON_PLATFORM
+OBSOLETE_ER_THREAD_POOL_NOT_SUPPORTED_ON_PLATFORM
   eng "Thread pool not supported, requires a minimum of %s."
 
-ER_THREAD_POOL_SIZE_TOO_LOW
+OBSOLETE_ER_THREAD_POOL_SIZE_TOO_LOW
   eng "thread_pool_size=0 means thread pool disabled, Allowed range of thread_pool_size is %d-%d."
 
-ER_THREAD_POOL_SIZE_TOO_HIGH
+OBSOLETE_ER_THREAD_POOL_SIZE_TOO_HIGH
   eng "thread_pool_size=%lu is too high, %d is maximum, thread pool is disabled. Allowed range of thread_pool_size is %d-%d."
 
-ER_THREAD_POOL_ALGORITHM_INVALID
+OBSOLETE_ER_THREAD_POOL_ALGORITHM_INVALID
   eng "thread_pool_algorithm can be set to 0 and 1, 0 indicates the default low concurrency algorithm, 1 means a high concurrency algorithm."
 
-ER_THREAD_POOL_INVALID_STALL_LIMIT
+OBSOLETE_ER_THREAD_POOL_INVALID_STALL_LIMIT
   eng "thread_pool_stall_limit can be %d at minimum and %d at maximum, smaller values would render the thread pool fairly useless and higher values could make it possible to have undetected deadlock issues in the MySQL Server."
 
-ER_THREAD_POOL_INVALID_PRIO_KICKUP_TIMER
+OBSOLETE_ER_THREAD_POOL_INVALID_PRIO_KICKUP_TIMER
   eng "Invalid value of thread_pool_prio_kickup_timer specified. Value of thread_pool_prio_kickup_timer should be in range 0-4294967294."
 
-ER_THREAD_POOL_MAX_UNUSED_THREADS_INVALID
+OBSOLETE_ER_THREAD_POOL_MAX_UNUSED_THREADS_INVALID
   eng "thread_pool_max_unused_threads cannot be set higher than %d."
 
 ER_THREAD_POOL_CON_HANDLER_INIT_FAILED
@@ -3393,7 +3393,7 @@ ER_THREAD_POOL_FAILED_PROCESS_CONNECT_EVENT
 ER_THREAD_POOL_FAILED_TO_CREATE_POOL
   eng "Can't create pool thread (error %d, errno: %d)."
 
-ER_THREAD_POOL_RATE_LIMITED_ERROR_MSGS
+OBSOLETE_ER_THREAD_POOL_RATE_LIMITED_ERROR_MSGS
   eng "%.*s."
 
 ER_TRHEAD_POOL_LOW_LEVEL_INIT_FAILED
@@ -4629,7 +4629,7 @@ ER_GRP_RPL_TRANS_NOT_PRESENT_IN_GRP
 ER_GRP_RPL_TRANS_GREATER_THAN_GRP
   eng "It was not possible to assess if the member has more transactions than the group. The member will now exit the group."
 
-ER_GRP_RPL_MEMBER_VERSION_LOWER_THAN_GRP
+OBSOLETE_ER_GRP_RPL_MEMBER_VERSION_LOWER_THAN_GRP
   eng "Member version is lower than some group member, but since option 'group_replication_allow_local_lower_version_join is enabled, member will be allowed to join."
 
 ER_GRP_RPL_LOCAL_GTID_SETS_PROCESS_ERROR
@@ -5100,7 +5100,7 @@ ER_GRP_RPL_APPLIER_METADATA_REPO_MUST_BE_TABLE
 ER_GRP_RPL_CONNECTION_METADATA_REPO_MUST_BE_TABLE
   eng "Connection metadata repository must be set to TABLE."
 
-ER_GRP_RPL_INCORRECT_TYPE_SET_FOR_PARALLEL_APPLIER
+OBSOLETE_ER_GRP_RPL_INCORRECT_TYPE_SET_FOR_PARALLEL_APPLIER
   eng "In order to use parallel applier on Group Replication, parameter replica-parallel-type must be set to 'LOGICAL_CLOCK'."
 
 ER_GRP_RPL_REPLICA_PRESERVE_COMMIT_ORDER_NOT_SET
@@ -5961,11 +5961,11 @@ ER_IB_MSG_141
 ER_IB_MSG_142
   eng "%s"
 
-ER_IB_MSG_143
-  eng "%s"
+ER_IB_EXTENDING_IN_RECOVERY
+  eng "Extending tablespace : %lu space name: '%s' from %lu pages to %lu pages to fit page number: %lu"
 
-ER_IB_MSG_144
-  eng "%s"
+ER_IB_EXTENDING_IN_RECOVERY_FAILED
+  eng "Could not extend tablespace: %lu space name: '%s' to %lu pages during recovery."
 
 ER_IB_MSG_145
   eng "%s"
@@ -6057,10 +6057,10 @@ ER_IB_MSG_173
 ER_IB_MSG_174
   eng "%s"
 
-ER_IB_MSG_175
+OBSOLETE_ER_IB_MSG_175
   eng "%s"
 
-ER_IB_MSG_176
+OBSOLETE_ER_IB_MSG_176
   eng "%s"
 
 ER_IB_MSG_177
@@ -6093,82 +6093,82 @@ OBSOLETE_ER_IB_MSG_185
 OBSOLETE_ER_IB_MSG_186
   eng "%s"
 
-ER_IB_MSG_187
+OBSOLETE_ER_IB_MSG_187
   eng "%s"
 
-ER_IB_MSG_188
+OBSOLETE_ER_IB_MSG_188
   eng "%s"
 
-ER_IB_MSG_189
+OBSOLETE_ER_IB_MSG_189
   eng "%s"
 
-ER_IB_MSG_190
+OBSOLETE_ER_IB_MSG_190
   eng "%s"
 
-ER_IB_MSG_191
+OBSOLETE_ER_IB_MSG_191
   eng "%s"
 
-ER_IB_MSG_192
+OBSOLETE_ER_IB_MSG_192
   eng "%s"
 
-ER_IB_MSG_193
+OBSOLETE_ER_IB_MSG_193
   eng "%s"
 
-ER_IB_MSG_194
+OBSOLETE_ER_IB_MSG_194
   eng "%s"
 
-ER_IB_MSG_195
+OBSOLETE_ER_IB_MSG_195
   eng "%s"
 
-ER_IB_MSG_196
+OBSOLETE_ER_IB_MSG_196
   eng "%s"
 
-ER_IB_MSG_197
+OBSOLETE_ER_IB_MSG_197
   eng "%s"
 
-ER_IB_MSG_198
+OBSOLETE_ER_IB_MSG_198
   eng "%s"
 
-ER_IB_MSG_199
+OBSOLETE_ER_IB_MSG_199
   eng "%s"
 
-ER_IB_MSG_200
+OBSOLETE_ER_IB_MSG_200
   eng "%s"
 
-ER_IB_MSG_201
+OBSOLETE_ER_IB_MSG_201
   eng "%s"
 
-ER_IB_MSG_202
+OBSOLETE_ER_IB_MSG_202
   eng "%s"
 
-ER_IB_MSG_203
+OBSOLETE_ER_IB_MSG_203
   eng "%s"
 
-ER_IB_MSG_204
+OBSOLETE_ER_IB_MSG_204
   eng "%s"
 
-ER_IB_MSG_205
+OBSOLETE_ER_IB_MSG_205
   eng "%s"
 
-ER_IB_MSG_206
+OBSOLETE_ER_IB_MSG_206
   eng "%s"
 
-ER_IB_MSG_207
+OBSOLETE_ER_IB_MSG_207
   eng "%s"
 
-ER_IB_MSG_208
+OBSOLETE_ER_IB_MSG_208
   eng "%s"
 
-ER_IB_MSG_209
+OBSOLETE_ER_IB_MSG_209
   eng "%s"
 
-ER_IB_MSG_210
+OBSOLETE_ER_IB_MSG_210
   eng "%s"
 
-ER_IB_MSG_211
+OBSOLETE_ER_IB_MSG_211
   eng "%s"
 
-ER_IB_MSG_212
+OBSOLETE_ER_IB_MSG_212
   eng "%s"
 
 ER_IB_MSG_213
@@ -6219,139 +6219,139 @@ OBSOLETE_ER_IB_MSG_227
 OBSOLETE_ER_IB_MSG_228
   eng "%s"
 
-ER_IB_MSG_229
+OBSOLETE_ER_IB_MSG_229
   eng "%s"
 
-ER_IB_MSG_230
+OBSOLETE_ER_IB_MSG_230
   eng "%s"
 
-ER_IB_MSG_231
+OBSOLETE_ER_IB_MSG_231
   eng "%s"
 
-ER_IB_MSG_232
+OBSOLETE_ER_IB_MSG_232
   eng "%s"
 
-ER_IB_MSG_233
+OBSOLETE_ER_IB_MSG_233
   eng "%s"
 
-ER_IB_MSG_234
+OBSOLETE_ER_IB_MSG_234
   eng "%s"
 
-ER_IB_MSG_235
+OBSOLETE_ER_IB_MSG_235
   eng "%s"
 
-ER_IB_MSG_236
+OBSOLETE_ER_IB_MSG_236
   eng "%s"
 
-ER_IB_MSG_237
+OBSOLETE_ER_IB_MSG_237
   eng "%s"
 
-ER_IB_MSG_238
+OBSOLETE_ER_IB_MSG_238
   eng "%s"
 
-ER_IB_MSG_239
+OBSOLETE_ER_IB_MSG_239
   eng "%s"
 
-ER_IB_MSG_240
+OBSOLETE_ER_IB_MSG_240
   eng "%s"
 
-ER_IB_MSG_241
+OBSOLETE_ER_IB_MSG_241
   eng "%s"
 
-ER_IB_MSG_242
+OBSOLETE_ER_IB_MSG_242
   eng "%s"
 
-ER_IB_MSG_243
+OBSOLETE_ER_IB_MSG_243
   eng "%s"
 
-ER_IB_MSG_244
+OBSOLETE_ER_IB_MSG_244
   eng "%s"
 
-ER_IB_MSG_245
+OBSOLETE_ER_IB_MSG_245
   eng "%s"
 
-ER_IB_MSG_246
+OBSOLETE_ER_IB_MSG_246
   eng "%s"
 
-ER_IB_MSG_247
+OBSOLETE_ER_IB_MSG_247
   eng "%s"
 
-ER_IB_MSG_248
+OBSOLETE_ER_IB_MSG_248
   eng "%s"
 
-ER_IB_MSG_249
+OBSOLETE_ER_IB_MSG_249
   eng "%s"
 
-ER_IB_MSG_250
+OBSOLETE_ER_IB_MSG_250
   eng "%s"
 
-ER_IB_MSG_251
+OBSOLETE_ER_IB_MSG_251
   eng "%s"
 
-ER_IB_MSG_252
+OBSOLETE_ER_IB_MSG_252
   eng "%s"
 
-ER_IB_MSG_253
+OBSOLETE_ER_IB_MSG_253
   eng "%s"
 
-ER_IB_MSG_254
+OBSOLETE_ER_IB_MSG_254
   eng "%s"
 
-ER_IB_MSG_255
+OBSOLETE_ER_IB_MSG_255
   eng "%s"
 
-ER_IB_MSG_256
+OBSOLETE_ER_IB_MSG_256
   eng "%s"
 
-ER_IB_MSG_257
+OBSOLETE_ER_IB_MSG_257
   eng "%s"
 
-ER_IB_MSG_258
+OBSOLETE_ER_IB_MSG_258
   eng "%s"
 
-ER_IB_MSG_259
+OBSOLETE_ER_IB_MSG_259
   eng "%s"
 
-ER_IB_MSG_260
+OBSOLETE_ER_IB_MSG_260
   eng "%s"
 
-ER_IB_MSG_261
+OBSOLETE_ER_IB_MSG_261
   eng "%s"
 
-ER_IB_MSG_262
+OBSOLETE_ER_IB_MSG_262
   eng "%s"
 
-ER_IB_MSG_263
+OBSOLETE_ER_IB_MSG_263
   eng "%s"
 
-ER_IB_MSG_264
+OBSOLETE_ER_IB_MSG_264
   eng "%s"
 
-ER_IB_MSG_265
+OBSOLETE_ER_IB_MSG_265
   eng "%s"
 
-ER_IB_MSG_266
+OBSOLETE_ER_IB_MSG_266
   eng "%s"
 
-ER_IB_MSG_267
+ER_IB_MSG_TABLESPACE_NAME_FORMAT_LIKE_UNDO_BUT_ID_IS_NOT
+  eng "Tablespace '%s' naming format is like an undo tablespace but its ID %lu is not in the undo tablespace range"
+
+OBSOLETE_ER_IB_MSG_CANNOT_OPEN_TABLESPACE_FILE
+  eng "Cannot open '%s'. Have you deleted .ibd files under a running mysqld server?"
+
+ER_IB_MSG_TABLESPACE_FILE_SIZE_MISMATCH
+  eng "The size of tablespace file %s is only %llu, should be at least %llu!"
+
+ER_IB_MSG_TABLESPACE_ID_MISMATCH
+  eng "Tablespace id is %lu in the data dictionary but in file %s it is %lu!"
+
+ER_IB_MSG_TABLESPACE_PAGE_SIZE_MISMATCH
   eng "%s"
 
-ER_IB_MSG_268
-  eng "%s"
-
-ER_IB_MSG_269
-  eng "%s"
-
-ER_IB_MSG_270
-  eng "%s"
-
-ER_IB_MSG_271
-  eng "%s"
-
-ER_IB_MSG_272
+ER_IB_MSG_TABLESPACE_FLAGS_MISMATCH
   eng "Table flags are 0x%lx in the data dictionary but the flags in file %s  are 0x%llx!"
 
-ER_IB_MSG_273
+ER_IB_MSG_CANNOT_READ_TABLESPACE_KEY
   eng "Can't read encryption key from file %s!"
 
 OBSOLETE_ER_IB_MSG_274
@@ -6375,8 +6375,8 @@ OBSOLETE_ER_IB_MSG_279
 ER_IB_MSG_280
   eng "%s"
 
-ER_IB_MSG_281
-  eng "%s"
+ER_IB_ADDING_SPACE_WITH_NAME_ALREADY_IN_USE
+  eng "Trying to add tablespace '%s' with id %lu to the tablespace memory cache, but tablespace '%s' already exists in the cache with space ID %lu. It maps to the following file(s): %s"
 
 ER_IB_MSG_282
   eng "%s"
@@ -6384,7 +6384,7 @@ ER_IB_MSG_282
 ER_IB_MSG_283
   eng "%s"
 
-ER_IB_MSG_284
+OBSOLETE_ER_IB_MSG_284
   eng "You must raise the value of innodb_open_files in my.cnf! Remember that InnoDB keeps all redo log files and all system tablespace files open for the whole time mysqld is running, and needs to open also some .ibd files if the file-per-table storage model is used. Current open files %zu, max allowed open files %zu."
 
 ER_IB_MSG_285
@@ -6417,37 +6417,37 @@ ER_IB_MSG_293
 ER_IB_MSG_294
   eng "Cannot rename '%s' to '%s' for space ID %lu because the target file exists. Remove the target file and try again."
 
-ER_IB_MSG_295
+ER_IB_MSG_CANT_RENAME_TABLESPACE_FILE
   eng "Cannot rename file '%s' (space id %lu) retried %llu times. There are either pending IOs or flushes or the file is being extended."
 
-ER_IB_MSG_296
+ER_IB_MSG_CANT_FIND_TABLESPACE_IN_CACHE
   eng "Cannot find space id %lu in the tablespace memory cache, though the file '%s' in a rename operation should have that ID."
 
-ER_IB_MSG_297
+ER_IB_MSG_RENAME_WAITING_FOR_IO_RESUME
   eng "Rename waiting for IO to resume"
 
-ER_IB_MSG_298
+OBSOLETE_ER_IB_MSG_298
   eng "Cannot find tablespace for '%s' in the tablespace memory cache"
 
-ER_IB_MSG_299
+ER_IB_MSG_TABLESPACE_NOT_FOUND_IN_CACHE
   eng "Cannot find tablespace for '%s' in the tablespace memory cache"
 
-ER_IB_MSG_300
+ER_IB_MSG_TABLESPACE_ALREADY_EXISTS_IN_CACHE
   eng "Tablespace '%s' is already in the tablespace memory cache"
 
-ER_IB_MSG_301
+ER_IB_MSG_CAN_NOT_CREATE_FILE
   eng "Cannot create file '%s'"
 
 ER_IB_MSG_UNEXPECTED_FILE_EXISTS
   eng "The file '%s' already exists though the corresponding table did not exist. Have you moved InnoDB .ibd files around without using the SQL commands DISCARD TABLESPACE and IMPORT TABLESPACE, or did mysqld crash in the middle of CREATE TABLE? You can resolve the problem by removing the file '%s' under the 'datadir' of MySQL."
 
-ER_IB_MSG_303
+OBSOLETE_ER_IB_MSG_303
   eng "posix_fallocate(): Failed to preallocate data for file %s, desired size %llu Operating system error number %d - %s. Check that the disk is not full or a disk quota exceeded. Make sure the file system supports this function. Refer to your operating system documentation for operating system error code information."
 
-ER_IB_MSG_304
+ER_IB_MSG_WRITE_INITIAL_PAGES
   eng "Could not write the first page to tablespace '%s'"
 
-ER_IB_MSG_305
+ER_IB_MSG_FILE_FLUSH_FAILED
   eng "File flush of tablespace '%s' failed"
 
 ER_IB_MSG_306
@@ -6489,7 +6489,7 @@ ER_IB_MSG_317
 ER_IB_MSG_318
   eng "%s"
 
-ER_IB_MSG_319
+OBSOLETE_ER_IB_MSG_319
   eng "%s"
 
 ER_IB_MSG_320
@@ -6531,8 +6531,8 @@ ER_IB_MSG_331
 ER_IB_MSG_332
   eng "%s"
 
-ER_IB_MSG_333
-  eng "%s"
+ER_IB_MSG_PUNCH_HOLE_FAILED
+  eng "Punch hole failed for '%s'"
 
 ER_IB_MSG_334
   eng "%s"
@@ -6582,8 +6582,8 @@ ER_IB_MSG_348
 ER_IB_MSG_349
   eng "%s"
 
-ER_IB_MSG_350
-  eng "%s"
+ER_IB_MSG_LOG_DDL_RENAME_SPACE_NOT_FOUND
+  eng "Can not find space with space ID %lu when replaying the DDL log rename from '%s' to '%s'"
 
 OBSOLETE_ER_IB_MSG_351
   eng "%s"
@@ -6594,14 +6594,14 @@ ER_IB_MSG_UNPROTECTED_LOCATION_ALLOWED
 OBSOLETE_ER_IB_MSG_353
   eng "%s"
 
-ER_IB_MSG_354
+ER_IB_MSG_TABLESPACE_FILE_NOT_FOUND
+  eng "Could not find any file associated with the tablespace ID: %lu"
+
+ER_IB_MSG_REDO_CREATE_TABLESPACE_INVALID_FILE_NAME
   eng "%s"
 
-ER_IB_MSG_355
-  eng "%s"
-
-ER_IB_MSG_356
-  eng "%s"
+OBSOLETE_ER_IB_MSG_REDO_CREATE_TABLESPACE_FAILED
+  eng "Create %s failed!"
 
 ER_IB_MSG_357
   eng "%s"
@@ -6624,8 +6624,8 @@ ER_IB_MSG_362
 OBSOLETE_ER_IB_MSG_363
   eng "%s"
 
-ER_IB_MSG_364
-  eng "%s"
+ER_IB_MSG_INCORRECT_REDO_ENCRYPTION_INFO
+  eng "Encryption information in the redo log of space with ID of %lu is invalid"
 
 ER_IB_MSG_365
   eng "%s"
@@ -6633,19 +6633,19 @@ ER_IB_MSG_365
 ER_IB_MSG_IGNORE_SCAN_PATH
   eng "Scan path '%s' is ignored because %s"
 
-ER_IB_MSG_367
+OBSOLETE_ER_IB_MSG_367
   eng "%s"
 
-ER_IB_MSG_368
+ER_IB_MSG_RENAME_FILE_ALREADY_AT_DESTINATION
+  eng "Tablespace ID already maps to '%s', rename ignored."
+
+OBSOLETE_ER_IB_MSG_369
   eng "%s"
 
-ER_IB_MSG_369
-  eng "%s"
+ER_IB_MSG_RENAME_FAILED_DESTINATION_FILE_EXISTS
+  eng "Cannot rename '%s' to '%s'. The file '%s' already exists on disk. You will need to verify and move either file manually and retry recovery!"
 
-ER_IB_MSG_370
-  eng "%s"
-
-ER_IB_MSG_371
+OBSOLETE_ER_IB_MSG_371
   eng "%s"
 
 ER_IB_MSG_372
@@ -6669,8 +6669,8 @@ ER_IB_MSG_377
 ER_IB_MSG_378
   eng "%s"
 
-ER_IB_MSG_379
-  eng "%s"
+ER_IB_MSG_SCANNING_DIR
+  eng "Scanning '%s'"
 
 ER_IB_MSG_380
   eng "%s"
@@ -6702,11 +6702,11 @@ ER_IB_MSG_GENERAL_TABLESPACE_UNDER_DATADIR
 ER_IB_MSG_IMPLICIT_TABLESPACE_IN_DATADIR
   eng "A file-per-table tablespace cannot be located in the datadir. Cannot open file '%s'."
 
-ER_IB_MSG_390
+OBSOLETE_ER_IB_MSG_390
   eng "%s"
 
-ER_IB_MSG_391
-  eng "%s"
+ER_IB_MSG_CANNOT_OPEN_TABLESPACE_FILE
+  eng "A tablespace file '%s' cannot be opened. InnoDB error code: %d (%s)"
 
 ER_IB_MSG_392
   eng "%s"
@@ -6729,8 +6729,8 @@ ER_IB_MSG_397
 ER_IB_MSG_398
   eng "%s"
 
-ER_IB_MSG_399
-  eng "%s"
+ER_IB_MSG_DATAFILE_VALIDATION_ERROR
+  eng "%s in datafile: '%s', Space ID: %lu, Flags: %lu. Please refer to %s for how to resolve the issue."
 
 OBSOLETE_ER_IB_MSG_400
   eng "%s"
@@ -6744,7 +6744,7 @@ ER_IB_MSG_402
 ER_IB_MSG_403
   eng "%s"
 
-ER_IB_MSG_404
+OBSOLETE_ER_IB_MSG_404
   eng "%s"
 
 ER_IB_MSG_405
@@ -6768,10 +6768,10 @@ ER_IB_MSG_410
 ER_IB_MSG_411
   eng "%s"
 
-ER_IB_MSG_412
-  eng "%s"
+ER_IB_MSG_CORRUPTED_PAGE_NOT_RECOVERABLE
+  eng "Corrupted page %s of datafile '%s' could not be found in the doublewrite buffer. It cannot be recovered, but it is needed for recovery to proceed."
 
-ER_IB_MSG_413
+OBSOLETE_ER_IB_MSG_413
   eng "%s"
 
 ER_IB_MSG_414
@@ -6783,7 +6783,7 @@ ER_IB_MSG_415
 ER_IB_MSG_416
   eng "%s"
 
-ER_IB_MSG_417
+OBSOLETE_ER_IB_MSG_417
   eng "%s"
 
 ER_IB_MSG_418
@@ -6792,8 +6792,8 @@ ER_IB_MSG_418
 ER_IB_MSG_419
   eng "%s"
 
-ER_IB_MSG_420
-  eng "%s"
+ER_IB_SHOULD_EXTEND_BY_EXTENTS
+  eng "Trying to extend a single-table tablespace %lu by single page(s) to fit page no %lu, though the space size is already %lu, so we should extend by whole extents"
 
 ER_IB_MSG_421
   eng "%s"
@@ -6822,8 +6822,8 @@ ER_IB_MSG_428
 ER_IB_MSG_429
   eng "%s"
 
-ER_IB_MSG_430
-  eng "%s"
+ER_IB_REMOVED_TEMPORARY_TABLESPACE_FILE
+  eng "Removed temporary tablespace data file: '%s'."
 
 ER_IB_MSG_431
   eng "%s"
@@ -6837,8 +6837,8 @@ ER_IB_MSG_433
 ER_IB_MSG_434
   eng "%s"
 
-ER_IB_MSG_435
-  eng "%s"
+ER_IB_MSG_NO_RAW_DEVICES_SUPPORT_FOR_TABLESPACE
+  eng "Invalid tablespace path specification, the %s is specified to use raw device while this tablespace does not support raw devices."
 
 ER_IB_MSG_436
   eng "%s"
@@ -6846,44 +6846,44 @@ ER_IB_MSG_436
 ER_IB_MSG_437
   eng "%s"
 
-ER_IB_MSG_438
-  eng "%s"
+ER_IB_AUTO_EXTENDING_SPACE_NODE_HAS_UNEXPECTED_SIZE
+  eng "The Auto-extending %s data file '%s' is of a different size %lu pages than specified in the .cnf file: initial %lu pages, max %lu (relevant if non-zero) pages!"
 
-ER_IB_MSG_439
-  eng "%s"
+ER_IB_SPACE_NODE_HAS_UNEXPECTED_SIZE
+  eng "The %s data file '%s' is of a different size %lu pages than the %lu pages specified in the .cnf file!"
 
-ER_IB_MSG_440
-  eng "%s"
+ER_IB_NODE_IS_BEING_PREPARED
+  eng "Setting file '%s' size to %llu MB. Physically writing the file full; Please wait..."
 
-ER_IB_MSG_441
-  eng "%s"
+ER_IB_NODE_CREATION_FINISHED
+  eng "File '%s' size is now %llu MB."
 
-ER_IB_MSG_442
-  eng "%s"
+ER_IB_NODE_CREATION_FAILED
+  eng "Could not create the file '%s'. Error message: %s"
 
-ER_IB_MSG_443
-  eng "%s"
+ER_IB_OPEN_RAW_DEVICE_IN_READONLY_MODE
+  eng "Can't open a raw device '%s' when --innodb-read-only is set."
 
 OBSOLETE_ER_IB_MSG_444
   eng "%s"
 
-ER_IB_MSG_445
-  eng "%s"
+ER_IB_NODE_STAT_FAILED
+  eng "Can't query file information for the %s."
 
-ER_IB_MSG_446
-  eng "%s"
+ER_IB_NODE_MUST_BE_ACCESSIBLE
+  eng "The %s must be %s."
 
-ER_IB_MSG_447
-  eng "%s"
+ER_IB_NODE_NOT_A_REGULAR_FILE
+  eng "The %s is not a regular InnoDB data file."
 
-ER_IB_MSG_448
-  eng "%s"
+ER_IB_NODE_CREATION_IN_READONLY_MODE
+  eng "Can't create the %s when --innodb-read-only is set"
 
-ER_IB_MSG_449
-  eng "%s"
+ER_IB_FIRST_NODE_OF_TABLESPACE_WILL_BE_CREATED
+  eng "The first %s did not exist. New files for this tablespace will be created!"
 
-ER_IB_MSG_450
-  eng "%s"
+ER_IB_INFO_TABLESPACE_NODE_WILL_BE_CREATED
+  eng "Need to create a new %s."
 
 ER_IB_MSG_451
   eng "%s"
@@ -6894,11 +6894,11 @@ ER_IB_MSG_452
 ER_IB_MSG_453
   eng "%s"
 
-ER_IB_MSG_454
-  eng "%s"
+ER_IB_TABLESPACE_NODE_SHOULD_NOT_EXIST
+  eng "The %s exists while it should not, because we are about to create a new tablespace or extend suffix of existing one by creating new files."
 
-ER_IB_MSG_455
-  eng "%s"
+ER_IB_TABLESPACE_TOO_SMALL
+  eng "The %s must be at least %luMB."
 
 ER_IB_MSG_456
   eng "%s"
@@ -6984,10 +6984,10 @@ ER_IB_MSG_482
 ER_IB_MSG_483
   eng "%s"
 
-ER_IB_MSG_484
+OBSOLETE_ER_IB_MSG_484
   eng "%s"
 
-ER_IB_MSG_485
+OBSOLETE_ER_IB_MSG_485
   eng "%s"
 
 ER_IB_MSG_486
@@ -7110,10 +7110,10 @@ ER_IB_MSG_524
 ER_IB_MSG_525
   eng "%s"
 
-ER_IB_MSG_526
-  eng "%s"
+ER_IB_MSG_TABLESPACE_FILE_MISSING
+  eng "%sTablespace %lu, name '%s', file '%s' is missing!"
 
-ER_IB_MSG_527
+OBSOLETE_ER_IB_MSG_527
   eng "%s"
 
 OBSOLETE_ER_IB_MSG_528
@@ -7122,8 +7122,8 @@ OBSOLETE_ER_IB_MSG_528
 OBSOLETE_ER_IB_MSG_529
   eng "%s"
 
-ER_IB_MSG_530
-  eng "%s"
+ER_IB_MSG_TABLESPACE_FILE_OPEN_FAILED
+  eng "%sTablespace %lu, name '%s', unable to open file '%s' - %s"
 
 ER_IB_MSG_531
   eng "%s"
@@ -7167,11 +7167,11 @@ ER_IB_MSG_543
 ER_IB_MSG_544
   eng "%s"
 
-ER_IB_MSG_545
-  eng "%s"
+ER_IB_MSG_SYSTEM_TABLESPACE_SPECIFICATION_ERROR
+  eng "Unable to parse System Tablespace nodes specification from innodb_data_file_path with value of '%s'"
 
-ER_IB_MSG_546
-  eng "%s"
+ER_IB_MSG_SYSTEM_TEMPORARY_TABLESPACE_SPECIFICATION_ERROR
+  eng "Unable to parse System Temporary Tablespace nodes specification from innodb_temp_data_file_path with value of '%s'"
 
 ER_IB_MSG_547
   eng "%s"
@@ -7341,11 +7341,11 @@ ER_IB_MSG_601
 ER_IB_MSG_602
   eng "%s"
 
-ER_IB_MSG_603
-  eng "%s"
+ER_IB_MSG_FAILED_TO_GET_FILE_STATS
+  eng "Failed to get file '%s' stats"
 
-ER_IB_MSG_604
-  eng "%s"
+OBSOLETE_ER_IB_MSG_FAILED_TO_GET_FILE_STATS_DUE_TO_ERROR
+  eng "File '%s' %s"
 
 ER_IB_MSG_605
   eng "%s"
@@ -7614,28 +7614,28 @@ OBSOLETE_ER_IB_MSG_692
 OBSOLETE_ER_IB_MSG_693
   eng "Waiting for archiver to finish archiving page and log"
 
-ER_IB_MSG_694
+ER_IB_ERR_CORRUPT_LOG_RECORD_FOUND
   eng "############### CORRUPT LOG RECORD FOUND ###############"
 
-ER_IB_MSG_695
-  eng "Log record type %d, page %lu:%lu. Log parsing proceeded successfully up to %llu. Previous log record type %d, is multi %llu Recv offset %zd, prev %llu"
+ER_IB_MSG_LOG_TYPE_PARSED_UP_TO
+  eng "Log record type %d. Log parsing proceeded successfully up to %llu."
 
-ER_IB_MSG_696
-  eng "Hex dump starting %llu bytes before and ending %llu bytes after the corrupted record:"
+ER_IB_MSG_DUMP_BUFFER
+  eng "Hex dump starting %zu bytes before and ending %zu bytes after the corrupted record: %s"
 
-ER_IB_MSG_697
+OBSOLETE_ER_IB_MSG_697
   eng "Set innodb_force_recovery to ignore this error."
 
-ER_IB_MSG_LOG_CORRUPT
+ER_IB_WARN_LOG_CORRUPT
   eng "The redo log file may have been corrupt and it is possible that the log scan did not proceed far enough in recovery! Please run CHECK TABLE on your InnoDB tables to check that they are ok! If mysqld crashes after this recovery; %s"
 
-ER_IB_MSG_699
-  eng "%llu pages with log records were left unprocessed!"
+ER_IB_MSG_UNPROCESSED_REDO_LOG_RECORDS
+  eng "%zu pages with log records were left unprocessed!"
 
-ER_IB_MSG_LOG_FORMAT_OLD_AND_LOG_CORRUPTED
+OBSOLETE_ER_IB_MSG_LOG_FORMAT_OLD_AND_LOG_CORRUPTED
   eng "Upgrade after a crash is not supported. This redo log was created with %s, and it appears corrupted. Please follow the instructions at %s"
 
-ER_IB_MSG_LOG_FORMAT_OLD_AND_NO_CLEAN_SHUTDOWN
+OBSOLETE_ER_IB_MSG_LOG_FORMAT_OLD_AND_NO_CLEAN_SHUTDOWN
   eng "Upgrade is not supported after a crash or shutdown with innodb_fast_shutdown = 2. This redo log was created with %s, and it appears logically non empty. Please follow the instructions at %s"
 
 OBSOLETE_ER_IB_MSG_702
@@ -7668,11 +7668,11 @@ ER_IB_MSG_710
 ER_IB_MSG_711
   eng "%s"
 
-ER_IB_MSG_712
-  eng "%s"
+ER_IB_CANNOT_READ_FROM_TABLESPACE_PAGE
+  eng "Cannot read from tablespace %lu page number %lu"
 
-ER_IB_MSG_713
-  eng "%s"
+ER_IB_CANNOT_WRITE_TO_TABLESPACE_PAGE
+  eng "Cannot write to tablespace %lu page number %lu"
 
 ER_IB_MSG_714
   eng "%s"
@@ -8022,7 +8022,7 @@ ER_IB_MSG_828
 ER_IB_MSG_829
   eng "%s"
 
-ER_IB_MSG_830
+OBSOLETE_ER_IB_MSG_830
   eng "%s"
 
 ER_IB_MSG_831
@@ -8280,7 +8280,7 @@ ER_IB_MSG_914
 ER_IB_MSG_915
   eng "%s"
 
-ER_IB_MSG_916
+OBSOLETE_ER_IB_MSG_916
   eng "%s"
 
 ER_IB_MSG_917
@@ -8718,8 +8718,8 @@ ER_IB_MSG_1060
 ER_IB_MSG_LOG_FILE_OS_CREATE_FAILED
   eng "Cannot create %s"
 
-ER_IB_MSG_FILE_RESIZE
-  eng "Setting file %s size to %llu MB. Progress : %u%%"
+ER_IB_MSG_FILE_FILL_RANGE_WITH_ZEROS
+  eng "Filling a range of %llu MB in file %s with zeros. Progress: %u%%"
 
 ER_IB_MSG_LOG_FILE_RESIZE_FAILED
   eng "Cannot resize redo log file %s to %llu MB (%s)"
@@ -8742,85 +8742,85 @@ ER_IB_MSG_LOG_FILES_INITIALIZED
 ER_IB_MSG_LOG_FILE_OPEN_FAILED
   eng "Unable to open '%s' (error: %d)."
 
-ER_IB_MSG_1070
+ER_IB_MSG_CREATE_CONSTRUCTION_LOG_FILE_FAILED
   eng "Cannot create construction log file '%s' for undo tablespace '%s'."
 
-ER_IB_MSG_1071
+ER_IB_MSG_CREATING_UNDO
   eng "Creating UNDO Tablespace %s"
 
-ER_IB_MSG_1072
+ER_IB_MSG_SETTING_FILE_SIZE
   eng "Setting file %s size to %llu MB"
 
-ER_IB_MSG_1073
+ER_IB_MSG_WRITING_FILE_FULL
   eng "Physically writing the file full"
 
-ER_IB_MSG_1074
+ER_IB_MSG_CREATE_FILE_OUT_OF_DISK_SPACE
   eng "Error in creating %s: probably out of disk space"
 
 ER_IB_MSG_1075
   eng "Can't set encryption metadata for space %s"
 
-ER_IB_MSG_1076
+ER_IB_MSG_FIRST_PAGE_READ_FAILED
   eng "Cannot read first page of '%s' - %s"
 
-ER_IB_MSG_1077
+ER_IB_MSG_UNDO_TRUNCATE_DURING_SHUTDOWN_OR_CRASH
   eng "Undo tablespace number %lu was being truncated when mysqld quit."
 
-ER_IB_MSG_1078
+ER_IB_MSG_UNDO_RECOVER_FAILED_READ_ONLY_MODE
   eng "Cannot recover a truncated undo tablespace in read-only mode"
 
-ER_IB_MSG_1079
+ER_IB_MSG_UNDO_TABLESPACE_RECONSTRUCTING
   eng "Reconstructing undo tablespace number %lu."
 
-ER_IB_MSG_1080
+ER_IB_MSG_UNDO_TABLESPACE_CREATE_FAILED_ALREADY_EXIST
   eng "Cannot create %s because %s already uses Space ID=%lu! Did you change innodb_undo_directory?"
 
-ER_IB_MSG_1081
-  eng "UNDO tablespace %s must be %s"
+ER_IB_MSG_UNDO_TABLESPACE_WRONG_MODE
+  eng "UNDO tablespace file '%s' must be %s"
 
-ER_IB_MSG_1082
+OBSOLETE_ER_IB_MSG_1082
   eng "Error creating file for %s"
 
-ER_IB_MSG_1083
+ER_IB_MSG_ENCRYPTION_READ_FAILED
   eng "Error reading encryption for %s"
 
-ER_IB_MSG_CANNOT_OPEN_57_UNDO
+OBSOLETE_ER_IB_MSG_CANNOT_OPEN_57_UNDO
   eng "Unable to open undo tablespace number %lu"
 
-ER_IB_MSG_1085
-  eng "Opened %llu existing undo tablespaces."
+ER_IB_MSG_OPENED_N_UNDO_TS
+  eng "Opened %zu existing undo tablespaces."
 
-ER_IB_MSG_1086
+OBSOLETE_ER_IB_MSG_CANT_CREATE_UNDO_TS_IN_READONLY_OR_RECOVERY
   eng "Cannot create undo tablespaces since innodb_%s has been set. Using %llu existing undo tablespaces."
 
-ER_IB_MSG_1087
+OBSOLETE_ER_IB_MSG_STARTUP_FAIL_NO_UNDO_TS
   eng "Cannot continue InnoDB startup in %s mode because there are no existing undo tablespaces found."
 
-ER_IB_MSG_1088
+ER_IB_MSG_UNDO_TABLESPACE_CREATE_FAILED
   eng "Could not create undo tablespace '%s'."
 
-ER_IB_MSG_1089
+ER_IB_MSG_NEW_UNDO_TABLESPACE_OPEN_ERROR
   eng "Error %d - %s - opening newly created undo tablespace '%s'."
 
-ER_IB_MSG_1090
-  eng "Created %llu undo tablespaces."
+ER_IB_MSG_CREATED_N_UNDO_TABLESPACES
+  eng "Created %zu undo tablespaces."
 
-ER_IB_MSG_1091
+ER_IB_MSG_ENCRYPTED_UNDO_CREATE_FAILED
   eng "Unable to create encrypted undo tablespace number %lu. please check if the keyring is initialized correctly"
 
-ER_IB_MSG_1092
+OBSOLETE_ER_IB_MSG_1092
   eng "Encryption is enabled for undo tablespace number %lu."
 
-ER_IB_MSG_1093
+ER_IB_MSG_UNDO_HEADER_INITIALIZE_FAIL
   eng "Unable to initialize the header page in undo tablespace number %lu."
 
-ER_IB_MSG_1094
+OBSOLETE_ER_IB_MSG_1094
   eng "Cannot delete old undo tablespaces because they contain undo logs for XA PREPARED transactions."
 
-ER_IB_MSG_1095
+OBSOLETE_ER_IB_MSG_1095
   eng "Upgrading %zu existing undo tablespaces that were tracked in the system tablespace to %lu new independent undo tablespaces."
 
-ER_IB_MSG_1096
+OBSOLETE_ER_IB_MSG_1096
   eng "Deleting %llu new independent undo tablespaces that we just created."
 
 ER_IB_MSG_1097
@@ -8829,17 +8829,17 @@ ER_IB_MSG_1097
 ER_IB_MSG_1098
   eng "Creating shared tablespace for temporary tables"
 
-ER_IB_MSG_1099
-  eng "The %s data file must be writable!"
+OBSOLETE_ER_IB_MSG_1099
+  eng "The %s must be writable!"
 
-ER_IB_MSG_1100
+OBSOLETE_ER_IB_MSG_1100
   eng "Could not create the shared %s."
 
 ER_IB_MSG_1101
   eng "Unable to create the shared %s."
 
 ER_IB_MSG_1102
-  eng "The %s data file cannot be re-opened after check_file_spec() succeeded!"
+  eng "The %s data file cannot be opened after we checked the file should be able to be opened successfully!"
 
 ER_IB_MSG_1103
   eng "%d threads created by InnoDB had not exited at shutdown!"
@@ -8862,10 +8862,10 @@ ER_IB_MSG_1108
 ER_IB_MSG_1109
   eng "Size of InnoDB's ulint is %zu but size of void* is %zu. The sizes should be the same so that on a 64-bit platforms you can allocate more than 4 GB of memory."
 
-ER_IB_MSG_1110
+OBSOLETE_ER_IB_MSG_1110
   eng "Database upgrade cannot be accomplished in read-only mode."
 
-ER_IB_MSG_1111
+OBSOLETE_ER_IB_MSG_1111
   eng "Database upgrade cannot be accomplished with innodb_force_recovery > 0"
 
 ER_IB_MSG_1112
@@ -8952,7 +8952,7 @@ ER_IB_MSG_LOG_FILES_DIFFERENT_SIZES
 ER_IB_MSG_1139
   eng "Use --innodb-directories to find the tablespace files. If that fails then use --innodb-force-recovery=1 to ignore this and to permanently lose all changes to the missing tablespace(s)"
 
-ER_IB_MSG_RECOVERY_CORRUPT
+OBSOLETE_ER_IB_MSG_RECOVERY_CORRUPT
   eng "The redo log file may have been corrupt and it is possible that the log scan or parsing did not proceed far enough in recovery. Please run CHECK TABLE on your InnoDB tables to check that they are ok! It may be safest to recover your InnoDB database from a backup!"
 
 OBSOLETE_ER_IB_MSG_LOG_FILES_RESIZE_ON_START_IN_READ_ONLY_MODE
@@ -8961,10 +8961,10 @@ OBSOLETE_ER_IB_MSG_LOG_FILES_RESIZE_ON_START_IN_READ_ONLY_MODE
 ER_IB_MSG_1142
   eng "Cannot open DD tablespace."
 
-ER_IB_MSG_LOG_FILES_REWRITING
+OBSOLETE_ER_IB_MSG_LOG_FILES_REWRITING
   eng "Starting to delete and rewrite redo log files."
 
-ER_IB_MSG_1144
+OBSOLETE_ER_IB_MSG_1144
   eng "Undo from 5.7 found. It will be purged"
 
 ER_IB_MSG_1145
@@ -9000,7 +9000,7 @@ ER_IB_MSG_1154
 ER_IB_MSG_1155
   eng "Shutdown completed; log sequence number %llu"
 
-ER_IB_MSG_1156
+OBSOLETE_ER_IB_MSG_1156
   eng "Cannot continue operation."
 
 ER_IB_MSG_1157
@@ -9045,7 +9045,7 @@ ER_IB_MSG_UNDO_TRUNCATE_START
 OBSOLETE_ER_IB_MSG_UNDO_INJECT_BEFORE_DDL_LOG_START
   eng "%s"
 
-ER_IB_MSG_UNDO_TRUNCATE_DELAY_BY_LOG_CREATE
+OBSOLETE_ER_IB_MSG_UNDO_TRUNCATE_DELAY_BY_LOG_CREATE
   eng "Cannot create truncate log for undo tablespace '%s'."
 
 OBSOLETE_ER_IB_MSG_UNDO_INJECT_BEFORE_TRUNCATE
@@ -9135,8 +9135,8 @@ ER_IB_MSG_1199
 ER_IB_MSG_1200
   eng "%s"
 
-ER_IB_MSG_1201
-  eng "%s"
+ER_IB_MSG_OPEN_READ_VIEWS_ON_SHUTDOWN
+  eng "All read views were not closed before shutdown: %zu read views open"
 
 ER_IB_MSG_1202
   eng "%s"
@@ -9147,7 +9147,7 @@ ER_IB_MSG_1203
 ER_IB_MSG_1204
   eng "%s"
 
-ER_IB_MSG_1205
+OBSOLETE_ER_IB_MSG_1205
   eng "%s"
 
 ER_IB_MSG_1206
@@ -9174,11 +9174,11 @@ ER_IB_MSG_1212
 ER_IB_MSG_1213
   eng "gettimeofday() failed: %s"
 
-ER_IB_MSG_1214
+OBSOLETE_ER_IB_MSG_CANT_CREATE_UNDO_TABESPACE
   eng "Can't create UNDO tablespace %s %s"
 
-ER_IB_MSG_1215
-  eng "%s"
+ER_IB_MSG_WILL_CREATE_N_UNDO_TS
+  eng "Will create %zu new undo tablespaces."
 
 ER_IB_MSG_LOG_FILES_RESIZE_ON_START
   eng "Resizing redo log from %lluM to %lluM (LSN=%llu) synchronously. If this takes too long, consider starting the server with large --innodb_redo_log_capacity, and resizing the redo log online using SET."
@@ -9213,13 +9213,13 @@ ER_IB_MSG_1225
 ER_IB_MSG_1226
   eng "%s"
 
-ER_IB_MSG_1227
+OBSOLETE_ER_IB_MSG_1227
   eng "%s"
 
 ER_IB_MSG_1228
   eng "%s"
 
-ER_IB_MSG_1229
+OBSOLETE_ER_IB_MSG_1229
   eng "%s"
 
 OBSOLETE_ER_IB_MSG_1230
@@ -9316,7 +9316,7 @@ ER_IB_MSG_1260
   eng "%s"
 
 ER_IB_MSG_1261
-  eng "%s"
+  eng "Starting to parse redo log at lsn = %llu, whereas checkpoint_lsn = %llu and start_lsn = %llu"
 
 ER_IB_MSG_1262
   eng "%s"
@@ -9496,7 +9496,7 @@ ER_SERVER_REPLICA_INIT_QUERY_FAILED
   eng "Replica SQL thread aborted. Can't execute init_replica query, MY-%06d - '%s'"
 
 ER_SERVER_REPLICA_CONVERSION_FAILED
-  eng "Column %d of table '%-.192s.%-.192s' cannot be converted from type '%-.32s' to type '%-.32s'"
+  eng "Column %d (counting the first column as number 1) of table '%-.192s.%-.192s' cannot be converted from type '%-.32s' to type '%-.32s'"
 
 ER_SERVER_REPLICA_IGNORED_TABLE
   eng "Replica SQL thread ignored the query because of replicate-*-table rules"
@@ -9659,7 +9659,7 @@ ER_IB_MSG_1280
 ER_IB_MSG_1281
   eng "%s"
 
-ER_IB_MSG_1282
+OBSOLETE_ER_IB_MSG_1282
   eng "%s"
 
 ER_IB_MSG_1283
@@ -9824,7 +9824,7 @@ ER_IB_MSG_USING_UNDO_SPACE
   eng "Using undo tablespace '%s'."
 
 ER_IB_MSG_FAIL_TO_SAVE_SPACE_STATE
-  eng "%s Unable to save the current state of tablespace '%s' to the data dictionary"
+  eng "%sUnable to save the current state of tablespace '%s' to the data dictionary"
 
 ER_IB_MSG_MAX_UNDO_SPACES_REACHED
   eng "Cannot create undo tablespace %s at %s because %d undo tablespaces already exist."
@@ -9844,7 +9844,7 @@ ER_IB_MSG_SDI_Z_STREAM_ERROR
 ER_IB_MSG_SDI_Z_UNKNOWN_ERROR
   eng "%s"
 
-ER_IB_MSG_FOUND_WRONG_UNDO_SPACE
+OBSOLETE_ER_IB_MSG_FOUND_WRONG_UNDO_SPACE
   eng "Expected to find undo tablespace '%s' for Space ID=%lu, but found '%s' instead!  Did you change innodb_undo_directory?"
 
 ER_IB_MSG_NOT_END_WITH_IBU
@@ -9863,9 +9863,9 @@ OBSOLETE_ER_IB_MSG_UNDO_INJECT_BEFORE_RSEG
   eng "ib_undo_trunc_before_rsegs"
 
 ER_IB_MSG_FAILED_TO_FINISH_TRUNCATE
-  eng "%s Failed to finish truncating Undo Tablespace '%s'"
+  eng "%sFailed to finish truncating Undo Tablespace '%s'"
 
-ER_IB_MSG_DEPRECATED_INNODB_UNDO_TABLESPACES
+OBSOLETE_ER_IB_MSG_DEPRECATED_INNODB_UNDO_TABLESPACES
   eng "The setting INNODB_UNDO_TABLESPACES is deprecated and is no longer used.  InnoDB always creates 2 undo tablespaces to start with. If you need more, please use CREATE UNDO TABLESPACE."
 
 ER_IB_MSG_WRONG_TABLESPACE_DIR
@@ -10360,7 +10360,7 @@ ER_AUDIT_LOG_KEYRING_ID_TIMESTAMP_VALUE_IS_INVALID
   eng "Keyring ID timestamp value is invalid: '%s'"
 
 ER_AUDIT_LOG_FILE_NAME_TIMESTAMP_VALUE_IS_MISSING_OR_INVALID
-  eng "Cannot process audit log file. File name timestamp value is missing or invalid: '%s'"
+  eng "File name timestamp value is missing or invalid: '%s'"
 
 ER_AUDIT_LOG_FILE_NAME_DOES_NOT_HAVE_REQUIRED_FORMAT
   eng "Cannot process audit log file. File name does not have required format: '%s'"
@@ -10615,20 +10615,20 @@ ER_IB_MSG_DOWNGRADE_PARTITION_FILE
 ER_IB_MSG_UPGRADE_PARTITION_FILE_IMPORT
   eng "Updating partition file name '%s' to '%s' for import"
 
-ER_IB_WARN_OPEN_PARTITION_FILE
+OBSOLETE_ER_IB_WARN_OPEN_PARTITION_FILE
   eng "Unable to open partition file with new name '%s'. Please check if innodb_directories is set to include all external file paths"
 
-ER_IB_MSG_FIL_STATE_MOVED_CORRECTED
+OBSOLETE_ER_IB_MSG_FIL_STATE_MOVED_CORRECTED
   eng "%s DD ID: %llu - Partition tablespace %u, name '%s' is corrected to '%s'"
 
 ER_IB_MSG_FIL_STATE_MOVED_CHANGED_PATH
-  eng "%s DD ID: %llu - Tablespace %u, name '%s', '%s' is moved to '%s'"
+  eng "%sDD ID: %llu - Tablespace %u, name '%s', '%s' is moved to '%s'"
 
-ER_IB_MSG_FIL_STATE_MOVED_CHANGED_NAME
+OBSOLETE_ER_IB_MSG_FIL_STATE_MOVED_CHANGED_NAME
   eng "%s DD ID: %llu - Partition tablespace %u, name '%s', '%s' is updated to '%s'"
 
 ER_IB_MSG_FIL_STATE_MOVED_TOO_MANY
-  eng "%s Too many files have been moved, disabling logging of detailed messages"
+  eng "%sToo many files have been moved, disabling logging of detailed messages"
 
 ER_GR_ELECTED_PRIMARY_GTID_INFORMATION
   eng "Elected primary member %s: %s"
@@ -10645,7 +10645,7 @@ ER_SCHEMA_NAME_IN_UPPER_CASE_NOT_ALLOWED_FOR_FK
 ER_TABLE_NAME_IN_UPPER_CASE_NOT_ALLOWED_FOR_FK
   eng "Table name '%s.%s' containing upper case characters, used by foreign key '%s' in table '%s.%s', is not allowed with lower_case_table_names = 1."
 
-ER_IB_MSG_DICT_PARTITION_NOT_FOUND
+OBSOLETE_ER_IB_MSG_DICT_PARTITION_NOT_FOUND
   eng "Table Partition: %s is not found in InnoDB dictionary"
 
 ER_ACCESS_DENIED_FOR_USER_ACCOUNT_BLOCKED_BY_PASSWORD_LOCK
@@ -10663,7 +10663,7 @@ ER_MIGRATE_TABLE_TO_DD_OOM
 ER_RPL_RELAY_LOG_RECOVERY_INFO_AFTER_CLONE
   eng "Applier metadata information for channel '%s' was found after a clone operation. Relay log recovery will be executed to adjust positions and file information for this new server. Should that automatic procedure fail please adjust the positions through 'CHANGE REPLICATION SOURCE TO'"
 
-ER_IB_MSG_57_UNDO_SPACE_DELETE_FAIL
+OBSOLETE_ER_IB_MSG_57_UNDO_SPACE_DELETE_FAIL
   eng "Failed to delete 5.7 undo tablespace: %s during upgrade"
 
 ER_IB_MSG_DBLWR_1285
@@ -10738,11 +10738,11 @@ ER_IB_MSG_DBLWR_1311
 ER_IB_MSG_DBLWR_1312
   eng "%s"
 
-ER_IB_MSG_DBLWR_1313
-  eng "%s"
+ER_IB_MSG_INNODB_DBLWR_OUT_OF_BOUNDS
+  eng "Page stored in the Double-write file is not within tablespace bounds of %lu bytes. PageID: %s in file '%s' at page %lu."
 
 ER_IB_MSG_DBLWR_1314
-  eng "%s"
+  eng "A read of a page with ID %s for which an entry in the Double-write buffer was found, failed in file '%s' at page %lu with an error: '%s'"
 
 ER_IB_MSG_DBLWR_1315
   eng "%s"
@@ -10786,7 +10786,7 @@ ER_IB_MSG_DBLWR_1327
 ER_IB_MSG_GTID_FLUSH_AT_SHUTDOWN
   eng "Could not flush all GTIDs during slow shutdown. Will recover GTIDs when server restarts."
 
-ER_IB_MSG_57_STAT_SPACE_DELETE_FAIL
+OBSOLETE_ER_IB_MSG_57_STAT_SPACE_DELETE_FAIL
   eng "Failed to delete 5.7 stat tablespace: %s during upgrade"
 
 ER_NDBINFO_UPGRADING_SCHEMA
@@ -10888,7 +10888,7 @@ ER_TLS_CONFIGURATION_REUSED
 ER_IB_TABLESPACE_PATH_VALIDATION_SKIPPED
   eng "Skipping InnoDB tablespace path validation. Manually moved tablespace files will not be detected!"
 
-ER_IB_CANNOT_UPGRADE_WITH_DISCARDED_TABLESPACES
+OBSOLETE_ER_IB_CANNOT_UPGRADE_WITH_DISCARDED_TABLESPACES
   eng "Upgrade failed because database contains discarded tablespaces."
 
 ER_USERNAME_TRUNKATED
@@ -10946,7 +10946,7 @@ ER_IB_MSG_1359
   eng "%s"
 
 ER_IB_FAILED_TO_DELETE_TABLESPACE_FILE
-  eng "%s"
+  eng "Failed to delete the tablespace file %s"
 
 ER_IB_UNABLE_TO_EXPAND_TEMPORARY_TABLESPACE_POOL
   eng "%s"
@@ -11008,8 +11008,8 @@ ER_IB_ERR_ZLIB_DATA_ERROR
 ER_IB_ERR_ZLIB_UNKNOWN_ERROR
   eng "%s"
 
-ER_IB_MSG_1381
-  eng "%s"
+ER_IB_MSG_HOLDING_LATCHES_WAITING_FOR_SPACE
+  eng "ib::redo::handler->wait_for_space() was called while holding an un-listed latch."
 
 ER_IB_ERR_INDEX_RECORDS_WRONG_ORDER
   eng "%s"
@@ -11260,7 +11260,7 @@ ER_NOTE_KEYRING_COMPONENT_METADATA_ITERATOR_INVALID_OUT_PARAM
 ER_IB_WRN_FAILED_TO_ACQUIRE_SERVICE
   eng "Innodb could not acquire service : %s"
 
-ER_IB_WRN_OLD_GEOMETRY_TYPE
+OBSOLETE_ER_IB_WRN_OLD_GEOMETRY_TYPE
   eng "Column %s of type GEOMETRY is in old (5.6) format which could be deprecated in the future. To change the format to latest, please consider rebuilding the table after the upgrade."
 
 ER_NET_WAIT_ERROR2
@@ -11684,16 +11684,16 @@ ER_IB_MSG_LOG_WRITER_ENTERED_EXTRA_MARGIN
 ER_IB_MSG_LOG_WRITER_EXITED_EXTRA_MARGIN
   eng "Redo log reclaimed some free space, resuming user threads."
 
-ER_IB_MSG_LOG_PARAMS_FILE_SIZE_UNUSED
+OBSOLETE_ER_IB_MSG_LOG_PARAMS_FILE_SIZE_UNUSED
   eng "Ignored deprecated configuration parameter innodb_log_file_size. Used innodb_redo_log_capacity instead."
 
-ER_IB_MSG_LOG_PARAMS_N_FILES_UNUSED
+OBSOLETE_ER_IB_MSG_LOG_PARAMS_N_FILES_UNUSED
   eng "Ignored deprecated configuration parameter innodb_log_files_in_group. Used innodb_redo_log_capacity instead."
 
 ER_IB_MSG_LOG_UPGRADE_FORCED_RECV
   eng "Cannot upgrade format (v%lu) of redo log files when innodb-force-recovery > 0."
 
-ER_IB_MSG_LOG_UPGRADE_IN_READ_ONLY_MODE
+OBSOLETE_ER_IB_MSG_LOG_UPGRADE_IN_READ_ONLY_MODE
   eng "Cannot upgrade format (v%lu) of redo log files in read-only mode (--innodb-read-only)."
 
 ER_IB_MSG_LOG_UPGRADE_CLONED_DB
@@ -11702,7 +11702,7 @@ ER_IB_MSG_LOG_UPGRADE_CLONED_DB
 ER_IB_MSG_LOG_UPGRADE_UNINITIALIZED_FILES
   eng "Cannot upgrade format (v%lu) of redo log files because they are marked as uninitialized. Please use an older version of MySQL - recover and shutdown (with innodb-fast-shutdown < 2)."
 
-ER_IB_MSG_LOG_UPGRADE_CORRUPTION__UNEXPECTED
+OBSOLETE_ER_IB_MSG_LOG_UPGRADE_CORRUPTION__UNEXPECTED
   eng "Cannot upgrade format (v%lu) of redo log files when the redo log is corrupted. Please use an older version of MySQL - recover and shutdown (with innodb-fast-shutdown < 2)."
 
 OBSOLETE_ER_IB_MSG_LOG_UPGRADE_NON_PERSISTED_DD_METADATA
@@ -11742,7 +11742,7 @@ ER_IB_MSG_LOG_FILES_RESIZE_FINISHED
   eng "Redo log has been resized to %lluM."
 
 ER_IB_MSG_LOG_FILES_UPGRADE
-  eng "Upgrading redo log: %lluM, LSN=%llu."
+  eng "Upgrading redo log: Old log was logically empty: ended right after checkpoint at LSN=%llu. Removing it and recreating a new redo log file with size %lluM."
 
 ER_IB_MSG_LOG_FILE_MARK_CURRENT_AS_INCOMPLETE
   eng "Marked the current redo log file %s as incomplete."
@@ -11941,10 +11941,10 @@ ER_IB_MSG_BUF_POOL_RESIZE_PROGRESS_UPDATE
 ER_IB_MSG_BUF_POOL_RESIZE_CODE_STATUS
   eng "Status code %u: %s"
 
-ER_THREAD_POOL_QUERY_THREADS_PER_GROUP_INVALID
+OBSOLETE_ER_THREAD_POOL_QUERY_THREADS_PER_GROUP_INVALID
   eng "Invalid value set to thread_pool_query_threads_per_group. Valid value range is %u - %u."
 
-ER_THREAD_POOL_QUERY_THRS_PER_GRP_EXCEEDS_TXN_THR_LIMIT
+OBSOLETE_ER_THREAD_POOL_QUERY_THRS_PER_GRP_EXCEEDS_TXN_THR_LIMIT
   eng "Query threads count(%u) exceeds transaction threads limit(%u) per group. Please use query threads count per group smaller or equal to max transaction threads limit per group"
 
 ER_IB_MSG_INVALID_PAGE_TYPE
@@ -11996,7 +11996,7 @@ ER_BULK_READER_COMMUNICATION_ERROR_LOG
   eng "Bulk reader got error in communication with source server, check the error log for additional details"
 
 ER_BULK_PARSER_MISSING_ENCLOSED_BY_LOG
-  eng "Missing ENCLOSED BY character at row %ld in file %s. Add OPTIONALLY to the ENCLOSED BY clause to allow this input."
+  eng "Missing ENCLOSED BY character at row %ld in file %s."
 
 ER_BULK_PARSER_ROW_BUFFER_MAX_TOTAL_COLS_EXCEEDED_LOG
   eng "The number of input columns that need to be buffered for parsing exceeded predefined buffer max size for file '%s'."
@@ -12163,10 +12163,10 @@ ER_AUTHENTICATION_OCI_DOWNLOAD_IDDP_PUBLIC_KEY
 OBSOLETE_ER_AUTHENTICATION_OCI_NO_MATCHING_GROUPS_IN_TOKEN
   eng "None of the groups extracted from security token matches any of the entries from authentication string."
 
-ER_SYS_VAR_REGISTRATION
+OBSOLETE_ER_SYS_VAR_REGISTRATION
   eng "Cannot register variable '%s'. Please check if it is not already registered by another component."
 
-ER_SYS_VAR_DEREGISTRATION
+OBSOLETE_ER_SYS_VAR_DEREGISTRATION
   eng "Cannot unregister variable '%s'. Please check if it was registered properly in the first place."
 
 ER_UDF_REGISTRATION
@@ -12218,10 +12218,10 @@ ER_COMPONENT_MASKING_CANNOT_ACCESS_TABLE
   eng "Cannot access %s.%s table."
 
 ER_REDUCED_DBLWR_FILE_CORRUPTED
-  eng "Cannot recover from detect_only doublewrite buffer as page %u from batch doublewrite file is corrupted."
+  eng "Cannot deserialize a page of the reduced Double-write Buffer as page %u from Double-write Buffer file is corrupted."
 
-ER_REDUCED_DBLWR_PAGE_FOUND
-  eng "Database page corruption of tablespace %s space_id: %u page_num: %u. Cannot recover it from the doublewrite buffer because it was written in detect_only-doublewrite mode."
+ER_IB_REDUCED_DBLWR_PAGE_FOUND
+  eng "Database page corruption of tablespace space_id: %lu page_no: %lu, in file '%s' at page %lu. Cannot recover it from the Double-write buffer because the server was running with --innodb_doublewrite=DETECT_ONLY before the crash."
 
 ER_CONN_INIT_CONNECT_IGNORED_MFA
   eng "init_connect variable is ignored for user: %s host: %s due to multi-factor registration required sandboxing"
@@ -12229,7 +12229,7 @@ ER_CONN_INIT_CONNECT_IGNORED_MFA
 ER_SECONDARY_ENGINE_DDL_FAILED
   eng "Execution of alter table %s %s failed because %s."
 
-ER_THREAD_POOL_CONNECTION_REPORT
+OBSOLETE_ER_THREAD_POOL_CONNECTION_REPORT
    eng "TP conn (port: managed(delta), active, opened, closed, added, dropped): %s"
 
 ER_WARN_SCHEDULED_TASK_RUN_FAILED
@@ -12257,7 +12257,7 @@ ER_BEYOND_SERVER_UPGRADE_THRESHOLD
   eng "Invalid MySQL server upgrade: Cannot upgrade from %u to %u. Target MySQL server version is lower than the server upgrade threshold %u."
 
 ER_INVALID_SERVER_UPGRADE_NOT_LTS
-  eng "Invalid MySQL server upgrade: Cannot upgrade from %u to %u. Upgrade to next major version is only allowed from the last LTS release, which version %u is not."
+  eng "Invalid MySQL server upgrade: Cannot upgrade from %u to %u. The source and target must be in the same compatibility lineage, unless the source is the immediately preceding LTS for the target."
 
 ER_INVALID_SERVER_DOWNGRADE_NOT_PATCH
   eng "Invalid MySQL server downgrade: Cannot downgrade from %u to %u. Downgrade is only permitted between patch releases."
@@ -12400,7 +12400,7 @@ ER_LANGUAGE_COMPONENT_WARNING
 ER_LANGUAGE_COMPONENT_ERROR
   eng "%s"
 
-ER_IB_BULK_FLUSHER_PUNCH_HOLE
+OBSOLETE_ER_IB_BULK_FLUSHER_PUNCH_HOLE
   eng "bulkflusher: Failed to punch hole: table=%s, index=%s, space_id=%zu, page_no=%zu, disk_page_size=%zu, hole_size=%zu, file=%s, err=%zu"
 
 ER_GRP_RPL_CONN_KILLED
@@ -12487,7 +12487,7 @@ ER_FIREWALL_SCHEDULER_REGISTER_FAILED
 ER_FIREWALL_INVALID_RELOAD_INTERVAL_VALUE
   eng "Invalid reload interval specified: %lu. Valid values are 0 (off) or greater than or equal to %d. Adjusting to %d."
 
-ER_WARN_DEPRECATED_DYNAMIC_PRIV_FOR_USER
+OBSOLETE_ER_WARN_DEPRECATED_DYNAMIC_PRIV_FOR_USER
    eng "'%s' (granted to '%s@%s') is deprecated and will be removed in a future release."
 
 ER_BULK_MULTI_READER_INFO
@@ -12665,7 +12665,7 @@ ER_IB_ERR_CORRUPT_TABLESPACE_UNRECOVERABLE
   eng "Tablespace '%u' mentioned in the redo log is corrupted in a way it is unrecoverable by double-write buffer, so further redo log recovery is not possible!"
 
 ER_IB_BULK_LOAD_STATS_WARN
-  eng "%s: Failed to save statistics for table=%s err=%zu"
+  eng "%s: Failed to save statistics for table=%s err=%zu trx_err=%zu"
 
 ER_COMPONENT_MASKING_INVALID_FLUSH_INTERVAL_VALUE
    eng "Invalid flush interval specified: %lu. Valid values are 0 (off) or greater than or equal to %d. Adjusting to %d."
@@ -12826,6 +12826,9 @@ ER_DD_UPDATE_DATADIR_FLAG_FAIL
 ER_IB_MSG_FIL_STATE_MOVED_PREV
   eng "%s DD ID: %llu - Tablespace %u, name '%s', found at '%s' outside default data directory, but DD misses info about DATA DIRECTORY"
 
+ER_SIMPLE_ERROR_LOG_COMPONENT_STATUS
+  eng "%s"
+
 ER_RPL_KILL_OLD_DUMP_THREAD_ENCOUNTERED
   eng "Upon reconnection with the replica, while initializing the dump thread for %s <%s>, an existing dump thread with the same %s was detected. The source is terminating the previous dump thread (%u), which is normal and expected."
 
@@ -12835,17 +12838,9 @@ ER_RPL_MTA_ALLOW_COMMIT_OUT_OF_ORDER
 ER_TEMPTABLE_ENGINE_ERROR
   eng "Temptable: %s"
 
-ER_AUTH_INITIAL_PLUGIN_OVERRIDE
+OBSOLETE_ER_AUTH_INITIAL_PLUGIN_OVERRIDE
   eng "Plugin '%s' from authentication policy cannot be used for initial handshake, using '%s' default instead"
 
-# In 9.7+ versions, the incorrect placement of
-# ER_SIMPLE_ERROR_LOG_COMPONENT_STATUS caused ER_SERVER_VERSION_INFO to be
-# assigned the error number 015150, resulting in inconsistent numbering
-# across versions. So, explicitly using start-error-number directive to
-# correct this mismatch. This establishes a consistent starting point for
-# ER_SERVER_VERSION_INFO and subsequent 8.4 error messages, ensuring that
-# the same messages retain the same error numbers across versions.
-start-error-number 15150
 ER_SERVER_VERSION_INFO
   eng "Server version with update: '%s'"
 
@@ -12864,48 +12859,710 @@ ER_SERVER_VERSION_INFO
 # End of 8.1, 8.2, 8.3, 8.4 error messages intended to be written to the server error log.
 #
 
+#
+# Start of 9.0 error messages intended to be written to the server error log.
+# Append 8.x error log messages to the end of the _previous_ section.
+# Messages intended to be sent to _clients_ go in messages_to_clients.txt!
+#
 
-################################################################################
-# Error numbers backported from 9.7 to 8.4
-# Make sure the error numbers are identical between versions
-################################################################################
+start-error-number 15500
 
-start-error-number 15604
+ER_LOAD_BULK_JSON_ERROR
+  eng "Bulk CSV parser reports JSON error: %s at %zu"
+
+ER_IB_BULK_LOAD_STATS_INFO
+  eng "%s: %s: Saving statistics for table=%s err=%zu trx_err=%zu"
+
+ER_INVALID_METER
+  eng "Invalid meter name or value for performance_schema_meter '%s'."
+
+ER_INVALID_LOGGER
+  eng "Invalid logger name or value for performance_schema_logger '%s'."
+
+ER_IB_DELETE_SCHEMA_DIR
+  eng "deleted the schema directory: %s"
+
+ER_IB_INSERT_DELETE_SCHEMA_DIRECTORY_DDL_LOG
+  eng "%s"
+
+ER_IMDS_OCI_INFO
+  eng "%s"
+
+ER_IMDS_OCI_WARNING
+  eng "%s"
+
+ER_IMDS_OCI_ERROR
+  eng "%s"
+
+ER_THREAD_POOL_CONNECTION_INIT_REPORT
+   eng "TP conn (init: in, queue, auth, err, ok. port: managed(delta), active, opened, closed, added, dropped): %s"
+
+ER_THREAD_POOL_ALLOC_FAILED
+   eng "Thread pool failed to allocate %s."
+
+ER_THREAD_POOL_SOCKETPAIR_FAILED
+   eng "socketpair() failed with errno: %d"
+
+ER_THREAD_POOL_LOW_LEVEL_INIT_FAILED
+   eng "tp_client_low_level_init() failed"
+
+ER_THREAD_POOL_LOW_LEVEL_ARM_FAILED
+   eng "tp_client_low_level_arm() failed"
+
+ER_THREAD_POOL_LOW_LEVEL_ARM_FAILED_WITH_ERRNO
+   eng "tp_client_low_level_arm() failed with %d"
+
+ER_THREAD_POOL_CREATE_THREAD_FAILED
+   eng "Can't create pool thread (error %d, errno: %d)"
+
+ER_THREAD_POOL_LOW_LEVEL_INIT_ALLOC_FAILED
+   eng "tp_client_low_level_init() for wait context failed to allocate memory"
+
+ER_THREAD_POOL_CREATE_EPOLL_FAILED
+   eng "epoll_create() failed with %d"
+
+ER_THREAD_POOL_EPOLL_WAIT_ERROR
+   eng "Thread pool epoll_wait() error: errno=%d."
+
+ER_THREAD_POOL_POLL_WAIT_ERROR
+   eng "Thread pool poll_wait() error: errno=%d."
+
+ER_KEYRING_COMPONENT_AWS_FILE_PATH_EMPTY
+  eng "Keyring data file path is empty in configuration file."
+
+ER_KEYRING_COMPONENT_AWS_FILE_OPEN_FAILED
+  eng "Failed to open keyring data file: %s."
+
+ER_KEYRING_COMPONENT_AWS_FILE_READ_FAILED
+  eng "Failed to read data from keyring data file: %s."
+
+ER_KEYRING_COMPONENT_AWS_FILE_WRITE_FAILED
+  eng "Failed to write data to keyring data file: %s."
+
+ER_KEYRING_COMPONENT_AWS_FILE_PARSE_FAILED
+   eng "The keyring file content is not in a valid JSON format."
+
+ER_KEYRING_COMPONENT_AWS_KEY_EXTRACT_FAILED
+   eng "Failed to extract %d. element from keyring file content."
+
+ER_KEYRING_COMPONENT_AWS_CLIENT_CREATE_FAILED
+  eng "Failed to create AWS KMS client."
+
+ER_KEYRING_COMPONENT_AWS_CLIENT_OPERATION_FAILED
+  eng "Failed AWS KMS operation %s: %s."
+
+ER_KEYRING_COMPONENT_AWS_GENERATE_KEY_INVALID_PARAMETER
+  eng "Invalid key generate parameter: %s = %s, must be %s."
+
+ER_KEYRING_COMPONENT_AWS_BACKEND_OPERATION_FAILED
+  eng "Failed operation %s on key %s owned by %s."
+
+ER_KEYRING_COMPONENT_AWS_CACHE_OPERATION_FAILED
+  eng "Failed keyring cache operation %s."
+
+ER_KEYRING_COMPONENT_AWS_ADD_TO_DOC_FAILED
+  eng "Failed to add key %s for %s to JSON document."
+
+ER_KEYRING_COMPONENT_AWS_WRITE_AFTER_REENCRYPTION_FAILED
+  eng "Failed to write the data after reencryption."
+
+ER_KEYRING_COMPONENT_AWS_READ_ONLY_LIMIT
+  eng "Cannot %s, the keyring is read only."
+
+ER_KEYRING_COMPONENT_AWS_CANNOT_ENCRYPT_READ_ONLY
+  eng "CMK was changed and the keyring must be re-encrypted, but the keyring is read only. Set the read_only config parameter to false for re-encryption and reload the component."
+
+ER_AUTHENTICATION_OPENID_OPTION_REGISTER
+  eng "Option registration failed."
+
+ER_AUTHENTICATION_OPENID_OPTION_DEREGISTER
+  eng "Option deregistration failed."
+
+ER_AUTHENTICATION_OPENID_INVALID_TOKEN
+  eng "Invalid identity token provided by '%s' for '%s'@'%s': %s."
+
+ER_AUTHENTICATION_OPENID_ISSUER_MISMATCH
+  eng "Issuer (%s) found in identity token provided by '%s' for '%s'@'%s' does not match the issuer in the configuration."
+
+ER_AUTHENTICATION_OPENID_USER_MISMATCH
+  eng "Unknown subject (%s) found in identity token provided by '%s' for '%s'@'%s'."
+
+ER_AUTHENTICATION_OPENID_INVALID_CONFIGURATION
+  eng "The configuration for authentication_openid_connect is invalid. %s."
+
+ER_AUTHENTICATION_OPENID_TOKEN_NOT_VERIFIED
+  eng "Verification failed for identity token provided by '%s' for '%s'@'%s' : %s."
+
+ER_AUTHENTICATION_OPENID_INSECURE_CONNECTION
+  eng "The Client-Server connection is not secure. Please make sure either a TLS, socket or shared memory connection is established between the client and the server."
+
+ER_AUTHENTICATION_OPENID_READ_PACKET
+  eng "An error occurred during the client server handshake."
+
+ER_AUTHENTICATION_OPENID_INVALID_TOKEN_SIZE
+  eng "The ID token is not acceptable. Token size should be less than 10k."
+
+ER_AUTHENTICATION_OPENID_INVALID_IDENTITY_PROVIDER
+  eng "The provided identity provider in the auth string is not supported."
+
+ER_AUTHENTICATION_OPENID_CONFIGURATION_NOT_SET
+  eng "The configuration for the plugin is not set. Please set authentication_openid_connect_configuration before a login attempt or user creation."
+
+ER_AUTHENTICATION_OPENID_FAILED_TO_UPDATE_CONFIGURATION
+  eng "Failed to update authentication_openid_connect_configuration to a new value and the old value is lost too. Please set it to avoid unexpected results."
+
+ER_BULK_PARSER_UNEXPECTED_ENCLOSED_BY_CHARACTER_LOG
+  eng "Unexpected enclosed by character found inside unenclosed string at row %ld in file '%s' resulting in malformed CSV."
+
+ER_DIAG_LOG_STRING
+  eng "%s"
+
+ER_FAILED_TO_CREATE_RPL_OPT_TRACKER_THREAD
+  eng "Unable to create the thread that periodically tracks the replication features. The server will continue its bootstrap."
+
+ER_CONNECTION_CONTROL_STATUS_VAR_REG_FAILED
+  eng "component_connection_control status variables registration failed."
+
+ER_CONNECTION_CONTROL_STATUS_VAR_UNREG_FAILED
+  eng "component_connection_control status variables unregistration failed."
+
+ER_CONNECTION_CONTROL_VARIABLE_REGISTRATION_FAILED
+  eng "%s variable registration failed."
+
+ER_CONNECTION_CONTROL_VARIABLE_UNREGISTRATION_FAILED
+  eng "%s variable unregistration failed."
+
+ER_CONNECTION_CONTROL_FAILED_TO_GET_SECURITY_CTX
+  eng "Can't retrieve the security context from thread."
+
+ER_CONNECTION_CONTROL_FAILED_TO_GET_ATTRIBUTE_FROM_SECURITY_CTX
+  eng "Can't retrieve the %s from the security context."
+
+ER_CONNECTION_CONTROL_FAILED_DEINIT
+  eng "Failed to deinit %s."
+
+ER_GR_RM_MEMORY_STATS_FETCH_FAILED
+  eng "Error fetching system memory stats. Retrying in 5 seconds."
+
+ER_GR_RM_MEMORY_STATS_FETCH_SUCCESS
+  eng "Fetching system memory stats successfully resumed."
+
+ER_GR_RM_CHANNEL_LAG_QUERY_EXECUTION_FAILED
+  eng "Replication channel lag retrieval failed due to query execution error. Retrying in 5 seconds."
+
+ER_GR_RM_CHANNEL_LAG_QUERY_EXECUTION_SUCCESS
+  eng "Replication channel lag retrieved successfully resumed."
+
+ER_GR_RM_GR_MGMT_SERVICE_ACQUIRE_FAILED
+  eng "Failed to acquire Group Replication management service. Verify Group Replication status and configuration."
+
+ER_GR_RM_GR_MEMBER_NOT_REMOVED_APPLIER_THRESHOLD_HIT_QUARANTINE
+  eng "Member threshold exceeded: applier channel lag of %d seconds exceeded tolerance threshold configured to %d seconds. However, since it joined %d seconds ago and the quarantine period is configured to %d seconds, the member will not leave the group."
+
+ER_GR_RM_GR_MEMBER_NOT_REMOVED_RECOVERY_THRESHOLD_HIT_QUARANTINE
+  eng "Member threshold exceeded: recovery channel lag of %d seconds exceeded tolerance threshold configured to %d seconds. However, since it joined %d seconds ago and the quarantine period is configured to %d seconds, the member will not leave the group."
+
+ER_GR_RM_GR_MEMBER_NOT_REMOVED_MEMORY_THRESHOLD_HIT_QUARANTINE
+  eng "Member threshold exceeded: memory used of %d%% exceeded tolerance threshold configured to %d%%. However, since it joined %d seconds ago and the quarantine period is configured to %d seconds, the member will not leave the group."
+
+ER_GR_RM_GR_MEMBER_NOT_REMOVED_APPLIER_THRESHOLD_HIT_N_MEMBERS
+  eng "Member threshold exceeded: applier channel lag of %d seconds exceeded tolerance threshold configured to %d seconds. However, the group has less than 3 members, the member will not leave the group."
+
+ER_GR_RM_GR_MEMBER_NOT_REMOVED_RECOVERY_THRESHOLD_HIT_N_MEMBERS
+  eng "Member threshold exceeded: recovery channel lag of %d seconds exceeded tolerance threshold configured to %d seconds. However, the group has less than 3 members, the member will not leave the group."
+
+ER_GR_RM_GR_MEMBER_NOT_REMOVED_MEMORY_THRESHOLD_HIT_N_MEMBERS
+  eng "Member threshold exceeded: memory used of %d%% exceeded tolerance threshold configured to %d%%. However, the group has less than 3 members, the member will not leave the group."
+
+ER_GR_RM_MEMBER_LEAVING_APPLIER_THRESHOLD_HIT
+  eng "Member exiting group: applier channel lag of %d seconds exceeded tolerance threshold configured to %d seconds."
+
+ER_GR_RM_MEMBER_LEAVING_RECOVERY_THRESHOLD_HIT
+  eng "Member exiting group: recovery channel lag of %d seconds exceeded tolerance threshold configured to %d seconds."
+
+ER_GR_RM_MEMBER_LEAVING_MEMORY_THRESHOLD_HIT
+  eng "Member exiting group: memory used of %d%% exceeded tolerance threshold configured to %d%%."
+
+ER_NO_PATCH_DOWNGRADE_FOR_INNOVATION_RELEASES
+  eng "Patch downgrade from %d to %d is not supported because MySQL server version %d is an innovation release."
+
+ER_WARN_OPTION_USAGE_COUNTER_READ_FAILED
+  eng "Failed reading the initial usedCounter value for option %s: %s"
+
+ER_GRP_PREFER_MOST_UPDATED_CONFIG_DIFFER_ON_FAILOVER
+  eng "Members have different configurations (option group_replication_elect_prefers_most_updated.enabled) on usage of most up-to-date method on primary failover, method will not be used."
+
+ER_GRP_PRIMARY_ELECTION_METHOD_MOST_UPDATE
+      eng "Member with uuid %s was elected primary since it was the most up-to-date member with %lu transactions more than second most up-to-date member %s. In case of a tie member weight and then uuid lexical order was used over the most updated members."
+
+ER_GRP_PRIMARY_ELECTION_METHOD_MEMBER_WEIGHT
+      eng "Member with uuid %s was elected primary since it was highest weight member with value %d. In case of a tie uuid lexical order was used."
+
+ER_GRP_PRIMARY_ELECTION_FATAL_PROCESS
+  eng "Fatal error during the primary election process of Group Replication. The server will leave the group."
+
+ER_KEYRING_COMPONENT_KEYRING_HASHICORP_DATA_EXTRACT_FAILED
+   eng "Hashicorp Vault DATA extract failed."
+
+ER_KEYRING_COMPONENT_KEYRING_HASHICORP_KEY_MALFORMED
+   eng "Hashicorp Vault KEY malformed."
+
+ER_KEYRING_COMPONENT_KEYRING_HASHICORP_AUTH_FAIL
+   eng "Hashicorp Vault server authentication failed."
+
+ER_KEYRING_COMPONENT_KEYRING_HASHICORP_CURL_SETOPT_FAILED
+   eng "Hashicorp Vault server curl_easy_setopt failed."
+
+ER_COMPONENT_FIREWALL_OTHER_ERROR
+  eng "Firewall component error: '%s'."
+
+ER_COMPONENT_FIREWALL_INVALID_RELOAD_INTERVAL_VALUE
+   eng "Invalid firewall reload interval specified: %lu. Valid values are 0 (off) or greater than or equal to %d. Adjusting to %d."
+
+ER_COMPONENT_FIREWALL_VAR_REGISTRATION_FAILURE
+  eng "Cannot register variable '%s'.'%s'."
+
+ER_COMPONENT_FIREWALL_NOTIFICATION_REGISTRATION_FAILURE
+  eng "Firewall component failed to register notification service. Periodical reloads will not work."
+
+ER_COMPONENT_FIREWALL_RECORDING_TRUNCATED
+  eng "Statement from %s was truncated and won't be recorded, consider enlarging value of max_digest_length variable."
+
+ER_COMPONENT_FIREWALL_SUSPICIOUS_STMT_TRUNCATED
+  eng "SUSPICIOUS STATEMENT from %s. Statement truncated."
+
+ER_COMPONENT_FIREWALL_ACCESS_DENIED_TRUNCATED
+  eng "ACCESS DENIED for %s. Statement truncated."
+
+ER_COMPONENT_FIREWALL_SUSPICIOUS_STMT
+  eng "SUSPICIOUS STATEMENT from %s. Statement \"%s\" doesn't match any statement from any allowlist."
+
+ER_COMPONENT_FIREWALL_ACCESS_DENIED
+  eng "ACCESS DENIED for %s. Statement: Statement \"%s\" doesn't match any statement from any allowlist."
+
+ER_COMPONENT_FIREWALL_CANNOT_ACCESS_TABLE
+  eng "Cannot access %s.%s table."
+
+ER_COMPONENT_FIREWALL_INVALID_TABLE_DEFINITION
+  eng "Invalid definition of %s.%s table."
+
+ER_COMPONENT_FIREWALL_CANNOT_READ_TABLE
+  eng "Cannot read data from %s.%s table."
+
+ER_COMPONENT_FIREWALL_DATABASE
+  eng "Error accessing database: %s."
+
+ER_COMPONENT_FIREWALL_INIT
+  eng "Error while initializing the component: %s."
+
+ER_COMPONENT_FIREWALL_PROCESSING_ERROR
+  eng "Error on processing statement."
+
+ER_COMPONENT_FIREWALL_TRACING_ERROR
+  eng "Error on tracing suspicious statement."
+
+ER_COMPONENT_FIREWALL_PROCESSING_EXCEPTION
+  eng "Exception on processing statement: '%s'."
+
+ER_NOTE_COMPONENT_FIREWALL_RELOAD
+  eng "Cache reload with interval %d seconds is on."
+
+ER_COMPONENT_FIREWALL_RELOAD_TOO_SHORT_PERIOD
+  eng "Attempt to reload cache before the previous reload not finished. Consider increasing value of component_firewall.reload_interval_seconds."
+
+ER_VAR_REGISTRATION
+  eng "Cannot register variable '%s.%s'. Please check if it is not already registered."
+
+ER_VAR_DEREGISTRATION
+  eng "Cannot unregister variable '%s.%s'. Please check if it was registered properly in the first place."
+
+ER_SERVER_STARTING_WITH_RESOURCE
+   eng "MySQL Server has access to %llu %s."
+
 ER_INFO_AUTHENTICATION_OCI
    eng "authentication_oci plugin reported: %s."
 
-start-error-number 15607
+ER_SERVER_MEMORY_OPTION_INVALID
+   eng "MySQL Server configured to use %llu bytes but can only access %llu bytes."
+
+ER_WARN_KEYRING_PLUGIN_DEPRECTED
+  eng "Plugin %s is of the deprecated keyring plugin type. Please use the corresponding keyring component instead."
+
 ER_AUDIT_LOG_INVALID_ROTATE_ON_TIME_VALUE
    eng "Invalid audit_log_rotate_on_time interval specified: %lu. Valid values are 0 (off) or greater than or equal to %d. Adjusting to %d"
 
-start-error-number 15608
 ER_AUDIT_LOG_OFFLOAD_INFO
   eng "%s"
 
-start-error-number 15609
 ER_AUDIT_LOG_OFFLOAD_WARNING
   eng "%s"
 
-start-error-number 15610
 ER_AUDIT_LOG_OFFLOAD_ERROR
   eng "%s"
 
-start-error-number 15694
+ER_WARN_SERVER_MEMORY_INIT_FAIL
+  eng "Failed to read or validate server_memory, and falling back to total physical memory."
+
+ER_KEYRING_COMPONENT_KMIP_PATH_EMPTY
+   eng "Keyring kmip path is empty in configuration file."
+
+ER_KEYRING_COMPONENT_KMIP_INVALID_KEY_TYPE
+   eng "Invalid key type: %s used. Should be AES or SECRET."
+
+ER_KEYRING_COMPONENT_KMIP_INVALID_KEY_LENGTH
+   eng "Invalid key length: %d used."
+
+ER_KEYRING_COMPONENT_KMIP_GENERATE_KEY_INVALID_PARAMETER
+   eng "Invalid key generate parameter: %s = %s, must be %s."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_LOAD_KEY_UID
+   eng "Could not load keys uids from the KMIP server"
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_ALLOCATE
+   eng "Could not allocate memory for %s object."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_ADD_ATTRIBUTE
+  eng "Could not add attribute, attribute_name=%s attribute value=%s"
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_FETCH_KEY
+  eng "Could not fetch generated key"
+
+ER_KEYRING_COMPONENT_KMIP_INIT_PRIMARY
+   eng "Could not initialize bio with primary server!"
+
+ER_KEYRING_COMPONENT_KMIP_INIT_STANDBY
+   eng "Could not initialize bio with standby server: %s"
+
+ER_KEYRING_COMPONENT_KMIP_TRYING_STANDBY
+   eng "Could not connect to the primary server %s. Trying the standby servers."
+
+ER_KEYRING_COMPONENT_KMIP_KEY_MISMATCH
+  eng "Private key does not match the certificate public key because of %s"
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_SET_KEY_FILE
+  eng "Error while setting the private key '%s' file: %s."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_SET_CERTIFICATE_FILE
+  eng "Error while setting the certificate '%s' file: %s."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_LOAD_SSL_TRUST_STORE
+  eng "Error while setting the ca certificate '%s' file: %s."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_REMOVE_KEY
+  eng "Could not remove the '%s' key."
+
+ER_KEYRING_COMPONENT_KMIP_CONNECTION_TO_SERVER_FAILED
+  eng "Could not connect to the OKV server"
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_INIT_CLIENT
+  eng "Could not initialize OKV client, failed to allocate memory for client environment settings."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_INIT_SSL_LAYER
+  eng "Could not initialize SSL layer, because of the following SSL error: %s"
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_RETRIEVE_KEY_SIGNATURE
+  eng "Could not retrieve key signature from custom attributes"
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_RETRIEVE_KEY
+  eng "Could not retrieve key from OKV"
+
+ER_KEYRING_COMPONENT_KMIP_STANDBY_SERVER_COUNT_EXCEEDED
+  eng "Number of STANDBY_SERVER values exceeded maximum limit of 64."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_GENERATE_KEY
+  eng "Could not generate the key."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_STORE_KEY
+  eng "Could not store the key."
+
+ER_WARN_COMPONENT_KEYRING_KMIP_DUPLICATE_KEY
+  eng "Duplicate key found in kmip keyring with Name: %s and Owner: %s."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_ACTIVATE_KEYS
+  eng "Could not activate the key."
+
+ER_KEYRING_COMPONENT_KMIP_FAILED_TO_STORE_OR_GENERATE_KEY
+  eng "Could not store/generate the key - failed to set key attribute x-key-ready"
+
+ER_WARN_DEPRECATED_SASL_MECHANISM
+  eng "Value '%s' of variable authentication_ldap_sasl_auth_method_name is deprecated and will be removed in future. Consider using more secure '%s'."
+
+ER_INVALID_SERVER_OPTION_CHARSET
+  eng "Character set 'utf8' rejected as command line option."
+
+ER_INVALID_SERVER_OPTION_COLLATION
+  eng "Collation '%s' rejected as command line option."
+
+ER_FAILED_TO_FIND_CHARSET_NAME
+  eng "Unknown character set: '%-.64s'."
+
+ER_WARN_THREAD_POOL_QUERY_THREADS_INCOMPATIBLE_MTL
+  eng "The default or user configured value thread_pool_query_threads_per_group(%u) exceeds transaction threads limit per group (%u). To ensure correct operation, the server is automatically setting thread_pool_query_threads_per_group to %u. If this is not intended, consider setting thread_pool_max_transactions_limit to a higher value.%s"
+
+ER_WARN_THREAD_POOL_QUERY_THREADS_MISMATCH_INCOMPATIBLE_ALGO
+  eng "The configured value thread_pool_query_threads_per_group(1) is not recommended when used with HIGH_CONCURRENCY_ALGORITHM. Consider setting thread_pool_query_threads_per_group to a higher value for better performance."
+
+ER_WARN_THREAD_POOL_DEDICATED_LISTENERS_INCOMPATIBLE_MTL
+  eng "The thread_pool_dedicated_listeners option can only be set to ON if thread_pool_max_transaction_limit > 0. Since this requirement is not met, the server is automatically disabling thread_pool_dedicated_listeners. To use dedicated listeners, please consider enabling thread_pool_max_transactions_limit."
+
+ER_CONN_CONTROL_STAT_CONN_EXEMPTED_USERS_UPDATE_FAILED
+  eng "Failed to update connection delay user exempt stats"
+
+ER_AUTOPILOT_OLTP_ADVISOR_INFO
+  eng "%s"
+
+ER_AUTOPILOT_OLTP_ADVISOR_WARNING
+  eng "%s"
+
+ER_AUTOPILOT_OLTP_ADVISOR_ERROR
+  eng "%s"
+
+ER_WARN_EVENT_TRACKING_BRIDGE_INVALID_EVENT
+  eng "An event of type %s is missing extra data and cannot be processed by the server's component plugin bridge. As a result plugins will not get the notification."
+
+ER_INVALID_PREVIOUS_DIAGNOSTICS_AREA_STATUS
+  eng "Invalid previous diagnostics area status '%.64s' when attempting to report status '%.64s'. This is a bug and the server will now abort. The previous error (if any) was '%.128s' and the requested error (if any) is '%.128s'."
+
+ER_CHECK_TABLE_FUNCTIONS_DOWNGRADED
+  eng "Error MY-%06d occurred while checking table-definitions: %s"
+
+ER_SERVER_ERROR_NO_CONTAINER_SUPPORT_IN_WIN
+   eng "Server does not support containers on Windows"
+
+ER_SERVER_ERROR_NOT_IN_CONTAINER
+   eng "Server is not running in a container but --container_aware is turned ON"
+
+ER_SERVER_WARN_CONTAINER_IGNORED
+   eng "Server ignores the discovered container restrictions as --container_aware is OFF"
+
+ER_AUDIT_LOG_COMPONENT_FILE_PRUNE_FAILED
+  eng "Failed to auto-prune file '%s'."
+
+ER_AUDIT_LOG_STATUS_VARIABLES_REGISTRATION_FAILED
+  eng "Failed to register status variables."
+
+ER_AUDIT_LOG_STATUS_VARIABLES_UNREGISTRATION_FAILED
+  eng "Failed to unregister status variables."
+
+ER_AUDIT_LOG_SYSTEM_VARIABLE_REGISTRATION_FAILED
+  eng "Failed to register %s.%s system variable."
+
+ER_AUDIT_LOG_SYSTEM_VARIABLE_UNREGISTRATION_FAILED
+  eng "Failed to unregister %s.%s system variable."
+
+ER_AUDIT_LOG_WRITE_TO_FILE_FAILED
+  eng "Error writing file \'%-.200s\'."
+
+ER_AUDIT_LOG_PASSWORD_GENERATED
+  eng "Encryption password has not been set; it will be generated automatically. Use %s to obtain the password or %s to set a new one."
+
+ER_AUDIT_LOG_INFO
+  eng "Component component_audit_log reported: '%s'"
+
+ER_AUDIT_LOG_WARNING
+  eng "Component component_audit_log reported: '%s'"
+
+ER_AUDIT_LOG_ERROR
+  eng "Component component_audit_log reported: '%s'"
+
+ER_AUDIT_LOG_FILE_PATH_TOO_LONG
+  eng "File path is too long (%zu). Absolute file path in the current configuration should not exceed %zu characters."
+
+ER_AUDIT_LOG_CANNOT_ALLOCATE_ASYNCHRONOUS_BUFFER
+  eng "Cannot allocate asynchronous write buffer of size: %zu bytes."
+
+ER_AUDIT_LOG_COMPONENT_PASSWORD_HAS_BEEN_COPIED
+  eng "'%s' password has been copied into '%.32s' and will be removed with first purged password."
+
+ER_AUDIT_LOG_DATABASE_NAME_TOO_LONG
+  eng "Database name is too long (%zu). Database name should not exceed %zu characters."
+
+ER_AUDIT_LOG_DATABASE_NAME_EMPTY
+  eng "Database name cannot be empty."
+
+ER_RPL_REPLICA_VERSION_INCOMPATIBLE
+  eng "Replication from higher version source (%s) to lower version replica (%s) is disallowed due to replica_allow_higher_version_source=OFF."
+
+ER_COMPONENT_OBJECT_POLICY_CANNOT_ACCESS_TABLE
+  eng "Cannot access %s.%s table."
+
+ER_COMPONENT_OBJECT_POLICY_OPTION_TRACKER_INIT_FAILED
+  eng "Failed to initialize option tracker for '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_OPTION_TRACKER_DEINIT_FAILED
+  eng "Failed to deinitialize option tracker for '%s'."
+
+ER_COMPONNENT_OBJECT_POLICY_STATUS_VARIABLE_REGISTER_FAILED
+  eng "Failed to register status variable '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_STATUS_VARIABLE_UNREGISTER_FAILED
+  eng "Failed to unregister status variable '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_LOCK_INIT_FAILED
+  eng "Failed to initialize lock manager for the component. Most likely this is due to OOM."
+
+ER_COMPONENT_OBJECT_POLICY_MASKING_POLICY_CACHE_INIT_FAILED
+  eng "Failed to initialize masking policy cache. Most likely this is due to OOM."
+
+ER_COMPONENT_OBJECT_POLICY_VAR_REGISTRATION_FAILED
+  eng "Cannot register variable '%s'.'%s'."
+
+ER_WARN_COMPONENT_OBJECT_POLICY_INVALID_FLUSH_INTERVAL_VALUE
+   eng "Invalid flush interval specified: %lu. Valid values are 0 (off) or greater than or equal to %d. Adjusting to %d."
+
+ER_COMPONENT_OBJECT_POLICY_SCHEDULER_REGISTRATION_FAILED
+  eng "Registration of scheduler service failed."
+
+ER_COMPONENT_OBJECT_POLICY_NOTIFICATION_REGISTRATION_FAILED
+  eng "Failed to register notification service. Periodical policy data flush will not work."
+
+ER_COMPONENT_OBJECT_POLICY_MASKING_POLICY_DATA_LOAD_FAILED
+  eng "Failed to load data masking policy data to cache."
+
+ER_COMPONENT_OBJECT_POLICY_TABLE_CHECK_FAILED
+  eng "Table check returned: '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_TABLE_INDEX_INIT_FAILED
+  eng "Failed to initialize index '%s' for table '%s'. Table may not be in expected format."
+
+ER_COMPONENT_OBJECT_POLICY_TABLE_READ_FAILED
+  eng "Failed to read data from table '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_CACHE_UPDATE_FAILED
+  eng "Failed to perform '%s' operation on '%s' cache for entry '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_CREATE_MASKING_POLICY_FAILED
+  eng "Failed to create masking policy '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_POLICY_EXISTS
+  eng "Failed to create masking policy '%s'. A policy with the same name already exists."
+
+ER_COMPONENT_OBJECT_POLICY_DROP_MASKING_POLICY_FAILED
+  eng "Failed to drop masking policy '%s'."
+
+ER_COMPONENT_OBJECT_POLICY_INIT_FAILED
+  eng "Failed to initialize component_object_policy. Check logs for more details."
+
+ER_COMPONENT_OBJECT_POLICY_DEINIT_FAILED
+  eng "Failed to deinitialize component_object_policy. Check logs for more details."
+
+ER_RPL_STMT_FORCE_DISABLE_CASCADE_TRIGGERS
+  eng "Executing triggers on foreign key cascade operations is supported only with SQL Foreign Key Handling. State of the variable \'enable_cascade_triggers\' is logged as OFF in binlog for an event in this case."
+
 ER_WARN_AUDIT_LOG_SYSVAR_ADJUSTED
   eng "Variable '%s' was adjusted to value '%lld', to make pruning slower than rotation."
 
-start-error-number 15695
 ER_WARN_AUDIT_LOG_SYSVAR_DISCARDED
   eng "Variable '%s' value change was discarded, to make pruning slower than rotation."
 
+ER_WARN_TLS_SESSION_WITHOUT_PQC
+  eng "TLS channel '%s' is not configured to require post-quantum key exchange algorithms; future TLS sessions may use a non-post-quantum key exchange algorithm because force_pqc is disabled"
+
 #
-# WARNING
-#
-# If you attempt to add a new error here, think again:
-# this is most likely incorrect.
-# New errors introduced in 8.4-LTS should go into the 8.1-8.4 section.
+# End of 9.7 error messages intended to be written to the server error log.
 #
 
+
+#
+# MySQL moves from semantic-style versioning to calendar-based versioning
+# starting with the 26.7 release base. Upgrade/downgrade compatibility is
+# tracked through compatibility lineage. The first calendar release base, 26.7,
+# belongs to the 9.7 CalVer compatibility lineage. If 28.4 becomes LTS, the
+# 9.7 lineage continues through 28.4. The first Innovation release after that,
+# 28.7, starts the 28.4 compatibility lineage.
+#
+
+#
+# Start of "9.7 cal-ver compatibility lineage (starts from 26.7)" error messages intended
+# to be written to the server error log.
+#
+# Append 9.7 error log messages to the end of the previous section.
+# Messages intended to be sent to _clients_ go in messages_to_clients.txt!
+#
+
+start-error-number 16000
+
+ER_CSA_RPL_RECOVERY_SKIPPED
+  eng "Relay log recovery skipped for Change Stream Applier."
+
+ER_CSA_MSG
+  eng "%s"
+
+ER_IB_MSG_TABLESPACE_NOT_OPENED
+  eng "Tablespace with id '%lu' can not be opened. Recovery can't continue."
+
+ER_IB_MSG_REDO_PARSE_START_NOT_FOUND
+  eng "Could not find the start point for REDO parsing. REDO log may be corrupted. Recovery can't continue."
+
+ER_IB_MSG_PARSE_START_AND_CHECKPOINT
+  eng "Starting to parse redo log at lsn = %llu, whereas checkpoint_lsn = %llu"
+
+ER_IB_ERR_INNODB_REDO_HANDLER_FAILURE
+  eng "The %s failed because of %s reporting an error: %s."
+
+ER_IB_REDO_HANDLER_NO_ENCRYPTION_SUPPORT
+  eng "The Redo Log Handler doesn't support Redo log encryption."
+
+ER_IB_REDO_HANDLER_COULD_NOT_ACK_TO_TRUNCATE_LSN
+  eng "The Redo Log Handler could not acknowledge to truncate logs smaller than lsn = %llu. It indicates that server may run out of the redo log capacity in future."
+
+ER_IB_ERR_INNODB_PAGES_PERSISTENCE_FAILURE
+  eng "The %s failed because of %s returning %llu."
+
+ER_IB_CANT_CREATE_RAW_DEVICE
+  eng "Can't create the %s because it should be an existing raw device."
+
+ER_IB_TABLESPACE_FILE_MISSING
+  eng "The %s is missing, but it should exist as it is a part of the tablespace."
+
+ER_IB_NODE_FILLING_FAILED
+  eng "Could not set the file size of '%s'. Error message: %s"
+
+ER_IB_INVALID_PAGE_SIZE
+  eng "Invalid page size specification in tablespace flags: Physical size %lu is larger than logical %lu. FSP flags: %lu."
+
+ER_IB_SYS_SPACE_NODE_ERROR_INFO
+  eng "node '%s' with expected path of '%s' of tablespace %s"
+
+ER_IB_MSG_TABLESPACE_FILE_NAME_MISMATCH
+  eng "%sTablespace %lu, name '%s', expected file name '%s' differs from the actual file '%s' that contains this tablespace."
+
+ER_INNODB_VIO_WRITE_FAILED
+  eng "Failed to write data to file: %s. Got os error %s. Expected %zu but only %zu were written."
+
+ER_IB_UNEXPECTED_GET_NODE_INFO
+  eng "Unexpected get_node_info(%s) result: %s."
+
+ER_IB_MSG_UNDO_TS_NOT_FOUND
+  eng "No undo tablespaces found. Cannot continue operation."
+
+ER_DD_DOWNGRADE
+  eng "Data dictionary downgrade from version '%u' to '%u'."
+
+ER_INVALID_SERVER_UPGRADE_SKIPS_LTS_LINEAGE
+  eng "Invalid MySQL server upgrade: Cannot upgrade from %u to %u. Target MySQL server version belongs to a compatibility lineage whose previous LTS is %u, not %u."
+
+ER_IB_MSG_MAX_PURGE_LAG_EXCEEDED
+  eng "InnoDB purge history list length %llu has exceeded innodb_max_purge_lag=%lu."
+
+ER_IB_MSG_DML_PURGE_DELAY_STARTED
+  eng "InnoDB DML operations are being delayed by %lu microseconds due to purge lag. History list length is %llu, innodb_max_purge_lag=%lu, innodb_max_purge_lag_delay=%lu."
+
+ER_MRS_COMPONENT_MSG
+  eng "%s"
+
+ER_MRS_COMPONENT_INFO
+  eng "%s"
+
+ER_MRS_COMPONENT_WARNING
+  eng "%s"
+
+ER_MRS_COMPONENT_ERROR
+  eng "%s"
+
+#
+# End of "9.7 cal-ver compatibility lineage (starts from 26.7)" messages intended to be written to the server error log.
+#
 ################################################################################
 # Error numbers 50000 to 51999 are reserved. Please do not use them for
 # other error messages.

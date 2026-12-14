@@ -538,6 +538,14 @@ class Explain_format {
   virtual bool is_hierarchical() const = 0;
 
   /**
+    Whether the format is EXPLAIN FORMAT=TREE.
+
+    @retval true        Tree explain format.
+    @retval false       Any other explain format.
+  */
+  [[nodiscard]] virtual bool is_tree() const { return false; }
+
+  /**
     Whether the format closely resembles the final plan to be executed by
     execution iterators (See RowIterator). These formats share a common logic
     that uses AccessPath structure to generate the information, so they all
@@ -550,7 +558,10 @@ class Explain_format {
     @retval true        Format is Iterator-based.
     @retval false       Format is not Iterator-based.
   */
-  virtual bool is_iterator_based() const { return false; }
+  virtual bool is_iterator_based(THD *explain_thd [[maybe_unused]],
+                                 const THD *query_thd [[maybe_unused]]) const {
+    return false;
+  }
 
   /**
    * Whether the output of an EXPLAIN statement should be stored in a user
@@ -640,7 +651,7 @@ class Explain_format {
   */
   virtual std::string ExplainJsonToString(Json_object *json [[maybe_unused]]) {
     assert(false);
-    return nullptr;
+    return {};
   }
 };
 

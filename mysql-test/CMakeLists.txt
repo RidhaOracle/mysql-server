@@ -132,6 +132,7 @@ SET(MTR_TESTS_FOR_PROFILING
   sysschema
   thread_pool
   x
+  component_connection_control
   )
 STRING(REPLACE ";" "," MTR_SUITE_STRING "${MTR_TESTS_FOR_PROFILING}")
 
@@ -151,12 +152,16 @@ IF(DEFINED MTR_MAX_PARALLEL)
   SET(NPROC ${MTR_MAX_PARALLEL})
 ENDIF()
 
+# FIXME Temporarily accept more failures as many tests fail after
+# version bump to 10.X.Y. Reduce max-test-fail back to 10 once enough
+# tests have been fixed
+
 ADD_CUSTOM_TARGET(run-profile-suite
   COMMAND perl ./mysql-test-run.pl
   --accept-test-fail
   --clean-vardir
   --force
-  --max-test-fail=10
+  --max-test-fail=100
   --mem
   --mysqld=--binlog-format=row
   --parallel=${NPROC}

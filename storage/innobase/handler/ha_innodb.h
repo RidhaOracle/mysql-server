@@ -35,11 +35,18 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "create_field.h"
 #include "field.h"
 #include "handler.h"
+#include "mysql/components/services/bulk_data_service.h"
 #include "mysql/components/services/clone_protocol_service.h"
 
 #include "row0pread-adapter.h"
 #include "row0pread-histogram.h"
 #include "trx0trx.h"
+#include "ut0atomic_sysvar.h"
+
+/** A sysvar which controls how much can we round up the autoinc value when
+persisting it to DDTableBuffer. The larger the value, the less often we have to
+perform this costly write, but the larger the gap in numbers in case we crash.*/
+extern Atomic_sysvar<ulong> innodb_autoinc_preallocate;
 
 /** "GEN_CLUST_INDEX" is the name reserved for InnoDB default
 system clustered index when there is no primary key. */
@@ -474,6 +481,46 @@ class ha_innobase : public handler {
   @return true iff bulk load can be done on the table. */
   bool bulk_load_check(THD *thd) const override;
 
+  /** Check the table for any foreign key constraint violations.
+  @return 0 when there are no violations (success) */
+  int check_foreign_constraints(THD *thd, size_t n_threads) const override;
+
+  /** Used during bulk load on a non-empty table, called after the CSV file
+  input is exhausted and we need to copy any existing data from the original
+  table to the duplicated one.
+  @param[in]  load_ctx      SE load context
+  @param[in]  thread_idx    loader thread index
+  @param[in]  wait_cbk      stat callbacks.
+  @return 0 if successful, HA_ERR_GENERIC otherwise. */
+  int bulk_load_copy_existing_data(
+      void *load_ctx, size_t thread_idx,
+      Bulk_load::Stat_callbacks &wait_cbk) const override;
+
+  /** Sets the source table data (table name and key range boundaries) for all
+  loaders.
+  @param[in,out]  load_ctx                SE load context
+  @param[in]      source_table_data  vector containing the source table data
+  @return true if successful, false otherwise. */
+  bool bulk_load_set_source_table_data(
+      void *load_ctx,
+      const std::vector<Bulk_load::Source_table_data> &source_table_data)
+      const override;
+
+  /** Generates a temporary table name to be used for table duplication during
+  bulk load.
+  @return a temporary table name. */
+  std::string bulk_load_generate_temporary_table_name() const override;
+
+  /** Get the row ID range of the table that we're bulk loading into. Only used
+  when the table has a generated clustered index and is not empty.
+  @param[out] min Minimum ROW_ID in table
+  @param[out] max Maximum ROW_ID in table
+  @return true if successful, false otherwise. */
+  bool bulk_load_get_row_id_range(size_t &min, size_t &max) const override;
+
+  /** Check whether the table is empty */
+  bool is_table_empty() const override;
+
   /** Get the total memory available for bulk load in innodb buffer pool.
   @param[in] thd user session
   @return available memory for bulk load */
@@ -481,11 +528,12 @@ class ha_innobase : public handler {
 
   /** Begin parallel bulk data load to the table.
   @param[in] thd       user session
+  @param[in] keynr     key number to identify the index.
   @param[in] data_size total data size in bytes
   @param[in] memory buffer pool memory to be used
   @param[in] num_threads Number of concurrent threads used for load.
   @return bulk load context or nullptr if unsuccessful. */
-  void *bulk_load_begin(THD *thd, size_t data_size, size_t memory,
+  void *bulk_load_begin(THD *thd, size_t keynr, size_t data_size, size_t memory,
                         size_t num_threads) override;
 
   /** Execute bulk load operation. To be called by each of the concurrent
@@ -500,6 +548,41 @@ class ha_innobase : public handler {
                         const Rows_mysql &rows,
                         Bulk_load::Stat_callbacks &wait_cbk) override;
 
+  /** Open a blob for write operation.
+  @param[in,out]  thd         user session
+  @param[in,out]  load_ctx    load execution context
+  @param[in]      thread_idx  index of the thread executing
+  @param[out]     blob_ctx    a blob context
+  @param[out]     blobref     a blob reference to be placed in the record.
+  @return 0 on success, error code on failure */
+  int open_blob(THD *thd [[maybe_unused]], void *load_ctx, size_t thread_idx,
+                Blob_context &blob_ctx, unsigned char *blobref) override;
+
+  /** Write to a blob
+  @param[in,out]  thd         user session
+  @param[in,out]  load_ctx    load execution context
+  @param[in]      thread_idx  index of the thread executing
+  @param[in]      blob_ctx    a blob context
+  @param[out]     blobref     buffer to hold a blob reference.
+  @param[in]      data        data to be written to blob.
+  @param[in]      data_len    length of data to be written in bytes.
+  @return 0 on success, error code on failure */
+  int write_blob(THD *thd [[maybe_unused]], void *load_ctx, size_t thread_idx,
+                 Blob_context blob_ctx, unsigned char *blobref,
+                 const unsigned char *data, size_t data_len) override;
+
+  /** Close the blob
+  @param[in,out]  thd         user session
+  @param[in,out]  load_ctx    load execution context
+  @param[in]      thread_idx  index of the thread executing
+  @param[in]      blob_ctx    a blob context
+  @param[out]     blobref     blob reference will be populated in the provided
+  buffer. The buffer should have enough space (@ref lob::ref_t::SIZE) to hold
+  a blob reference.
+  @return 0 on success, error code on failure */
+  int close_blob(THD *thd [[maybe_unused]], void *load_ctx, size_t thread_idx,
+                 Blob_context blob_ctx, byte *blobref) override;
+
   /** End bulk load operation. Must be called after all execution threads have
   completed. Must be called even if the bulk load execution failed.
   @param[in,out]  thd       user session
@@ -507,6 +590,9 @@ class ha_innobase : public handler {
   @param[in]      is_error  true, if bulk load execution have failed
   @return error code. */
   int bulk_load_end(THD *thd, void *load_ctx, bool is_error) override;
+
+  int bulk_load_preserve_auto_increment(
+      ulonglong auto_increment_value) override;
 
   bool check_if_incompatible_data(HA_CREATE_INFO *info,
                                   uint table_changes) override;
@@ -607,6 +693,13 @@ class ha_innobase : public handler {
   /** Returns statistics information of the table to the MySQL interpreter, in
   various fields of the handle object.
   @param[in]    flag            what information is requested
+                                HA_STATUS_NO_LOCK is supported only for:
+                                ha_statistics::delete_length
+                                it is not supported for others like:
+                                ha_statistics::records
+                                But it will not lock for the duration of stats
+                                calculation. Only during copy to make sure
+                                stats are consistent.
   @param[in]    is_analyze      True if called from "::analyze()".
   @return HA_ERR_* error code or 0 */
   virtual int info_low(uint flag, bool is_analyze);
@@ -718,6 +811,21 @@ class ha_innobase : public handler {
 
   /** If mysql has locked with external_lock() */
   bool m_mysql_has_locked;
+
+  /** Get the table stats.
+  @param[in]  flag       flag indicating which statistics to return
+  @param[in]  ib_table   table
+  @param[out] n_rows     estimated number of rows
+  @param[out] stat_clustered_index_size      size of the clustered index
+  @param[out] stat_sum_of_other_index_sizes  total size of all indexes */
+  void info_low_table_stats(uint flag, const dict_table_t *ib_table,
+                            uint64_t &n_rows, ulint &stat_clustered_index_size,
+                            ulint &stat_sum_of_other_index_sizes) const;
+
+  /** Get number of records per key. Save them into array ib_table->key_info.
+  @param[in]      flag      flag indicating which statistics to return
+  @param[in,out]  ib_table  table */
+  void info_low_key(uint flag, const dict_table_t *ib_table);
 };
 
 struct trx_t;
@@ -932,10 +1040,10 @@ class create_table_info_t {
                       the data directory location. */
   void log_error_invalid_location(std::string &msg, bool ignore);
 
- public:
   /** Validate DATA DIRECTORY option. */
   bool create_option_data_directory_is_valid(bool ignore = false);
 
+ public:
   /** Validate TABLESPACE option. */
   bool create_option_tablespace_is_valid();
 

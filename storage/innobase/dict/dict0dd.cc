@@ -54,7 +54,6 @@ Data dictionary interface */
 #include "dict0stats.h"
 #endif /* !UNIV_HOTBACKUP */
 #include "data0type.h"
-#include "dict0dict.h"
 #include "fil0fil.h"
 #include "mach0data.h"
 #include "rem0rec.h"
@@ -80,6 +79,7 @@ Data dictionary interface */
 #include "sql/mysqld.h"  // lower_case_file_system
 #include "sql_base.h"
 #include "sql_table.h"
+#include "trx0purge.h"
 #include "univ.i"  // Using OS_PATH_SEPARATOR
 #endif             /* !UNIV_HOTBACKUP */
 
@@ -558,6 +558,7 @@ static dict_table_t *dd_table_open_on_id_low(THD *thd, MDL_ticket **mdl,
 
       if (dc->acquire(schema, tablename, &dd_table) || dd_table == nullptr) {
         if (mdl != nullptr) {
+          // This should be ok on the error path
           dd_mdl_release(thd, mdl);
         }
         return nullptr;
@@ -602,6 +603,14 @@ static dict_table_t *dd_table_open_on_id_low(THD *thd, MDL_ticket **mdl,
       /* facts do not match, retry */
       if (!same_name) {
         if (mdl != nullptr) {
+          // We have acquired and locked the wrong name.
+          // Need to relase acquired dd object before releasing locks.
+          // If we had used an Auto_releaser in the loop scope, we would
+          // have needed a way to disable it when breaking out of the loop
+          // below, to ensure that the acquired dd objects are still valid also
+          // after the loop.
+          releaser.~Auto_releaser();
+          new (&releaser) dd::cache::Dictionary_client::Auto_releaser{dc};
           dd_mdl_release(thd, mdl);
         }
         continue;
@@ -633,11 +642,7 @@ static dict_table_t *dd_table_open_on_id_low(THD *thd, MDL_ticket **mdl,
 @retval 0 on success (DD_SUVCCESS) */
 [[nodiscard]] static int dd_check_corrupted(dict_table_t *&table) {
   if (table->is_corrupted()) {
-    if (dict_table_is_sdi(table->id)
-#ifndef UNIV_HOTBACKUP
-        || dict_table_is_system(table->id)
-#endif /* !UNIV_HOTBACKUP */
-    ) {
+    if (dict_table_is_sdi(table->id)) {
 #ifndef UNIV_HOTBACKUP
       my_error(ER_TABLE_CORRUPT, MYF(0), "", table->name.m_name);
 #else  /* !UNIV_HOTBACKUP */
@@ -2038,7 +2043,7 @@ bool copy_dropped_columns(const dd::Table *old_dd_table,
     if (searchedColumn != nullptr) {
       if (!dd_column_is_dropped(searchedColumn)) {
         /* User is trying to add column with name same as existing hidden
-         * dropped column name. */
+        dropped column name. */
         ib::info(ER_IB_HIDDEN_NAME_CONFLICT, searchedColumn->name().c_str(),
                  col_name);
         my_error(ER_WRONG_COLUMN_NAME, MYF(0), searchedColumn->name().c_str());
@@ -3303,7 +3308,8 @@ inline int dd_fill_dict_index(const dd::Table &dd_table, const TABLE *m_form,
     ut_ad(!m_table->is_temporary() ||
           !dict_table_page_size(m_table).is_compressed());
     if (!m_table->is_temporary()) {
-      dict_table_stats_latch_create(m_table, true);
+      dict_table_stats_latch_create_lazy(m_table, true);
+      dict_table_stats_compute_mutex_create_lazy(m_table, true);
     }
   } else {
   dd_error:
@@ -3642,7 +3648,7 @@ static inline void fill_dict_existing_column(
 
     dict_mem_table_add_col(m_table, heap, field->field_name, mtype, prtype,
                            col_len, !field->is_hidden_by_system(), phy_pos,
-                           (uint8_t)v_added, UINT8_UNDEFINED);
+                           (row_version_t)v_added, INVALID_ROW_VERSION);
   } else {
     dict_mem_table_add_v_col(m_table, heap, field->field_name, mtype, prtype,
                              col_len, pos,
@@ -5659,163 +5665,6 @@ const char *dd_process_dd_partitions_rec_and_mtr_commit(
   return err_msg;
 }
 
-/** Process one mysql.columns record and get info to dict_col_t
-@param[in,out]  heap            Temp memory heap
-@param[in]      rec             mysql.columns record
-@param[in,out]  col             dict_col_t to fill
-@param[in,out]  table_id        Table id
-@param[in,out]  col_name        Column name
-@param[in,out]  nth_v_col       Nth v column
-@param[in]      dd_columns      dict_table_t obj of mysql.columns
-@param[in,out]  mtr             Mini-transaction
-@retval true if column is filled */
-bool dd_process_dd_columns_rec(mem_heap_t *heap, const rec_t *rec,
-                               dict_col_t *col, table_id_t *table_id,
-                               char **col_name, ulint *nth_v_col,
-                               const dict_table_t *dd_columns, mtr_t *mtr) {
-  ulint len;
-  const byte *field;
-  dict_col_t *t_col;
-  ulint pos;
-  ulint v_pos = 0;
-  dd::Column::enum_hidden_type hidden;
-  bool is_virtual;
-  dict_v_col_t *vcol = nullptr;
-
-  ut_ad(!rec_get_deleted_flag(rec, dict_table_is_comp(dd_columns)));
-
-  ulint *offsets = rec_get_offsets(rec, dd_columns->first_index(), nullptr,
-                                   ULINT_UNDEFINED, UT_LOCATION_HERE, &heap);
-
-  const dd::Object_table &dd_object_table = dd::get_dd_table<dd::Column>();
-
-  /* Get the hidden attribute, and skip if it's a hidden column. */
-  field = rec_get_nth_field(
-      nullptr, rec, offsets,
-      dd_object_table.field_number("FIELD_HIDDEN") + DD_FIELD_OFFSET, &len);
-  hidden = static_cast<dd::Column::enum_hidden_type>(mach_read_from_1(field));
-  if (hidden == dd::Column::enum_hidden_type::HT_HIDDEN_SE ||
-      hidden == dd::Column::enum_hidden_type::HT_HIDDEN_SQL) {
-    mtr_commit(mtr);
-    return false;
-  }
-
-  /* Get the column name. */
-  field = rec_get_nth_field(
-      nullptr, rec, offsets,
-      dd_object_table.field_number("FIELD_NAME") + DD_FIELD_OFFSET, &len);
-  *col_name = mem_heap_strdupl(heap, (const char *)field, len);
-
-  /* Get the position. */
-  field = rec_get_nth_field(
-      nullptr, rec, offsets,
-      dd_object_table.field_number("FIELD_ORDINAL_POSITION") + DD_FIELD_OFFSET,
-      &len);
-  pos = mach_read_from_4(field) - 1;
-
-  /* Get the is_virtual attribute. */
-  field = rec_get_nth_field(nullptr, rec, offsets, 21, &len);
-  is_virtual = mach_read_from_1(field) & 0x01;
-
-  /* Get the se_private_data field. */
-  field = rec_get_nth_field(
-      nullptr, rec, offsets,
-      dd_object_table.field_number("FIELD_SE_PRIVATE_DATA") + DD_FIELD_OFFSET,
-      &len);
-
-  if (len == 0 || len == UNIV_SQL_NULL) {
-    mtr_commit(mtr);
-    return false;
-  }
-
-  char *p_ptr = (char *)mem_heap_strdupl(heap, (const char *)field, len);
-  dd::String_type prop((char *)p_ptr);
-  dd::Properties *p = dd::Properties::parse_properties(prop);
-
-  /* Load the table and get the col. */
-  if (!p || !p->exists(dd_index_key_strings[DD_TABLE_ID])) {
-    if (p) {
-      delete p;
-    }
-    mtr_commit(mtr);
-    return false;
-  }
-
-  if (!p->get(dd_index_key_strings[DD_TABLE_ID], (uint64_t *)table_id)) {
-    THD *thd = current_thd;
-    dict_table_t *table;
-    MDL_ticket *mdl = nullptr;
-
-    /* Commit before we try to load the table. */
-    mtr_commit(mtr);
-    table = dd_table_open_on_id(*table_id, thd, &mdl, true, true);
-
-    if (!table) {
-      delete p;
-      return false;
-    }
-
-    if (is_virtual) {
-      vcol = dict_table_get_nth_v_col_mysql(table, pos);
-
-      if (vcol == nullptr) {
-        dd_table_close(table, thd, &mdl, true);
-        delete p;
-        return false;
-      }
-
-      /* Copy info. */
-      col->ind = vcol->m_col.ind;
-      col->mtype = vcol->m_col.mtype;
-      col->prtype = vcol->m_col.prtype;
-      col->len = vcol->m_col.len;
-
-      v_pos = dict_create_v_col_pos(vcol->v_pos, vcol->m_col.ind);
-    } else {
-      if (table->n_v_cols == 0) {
-        t_col = table->get_col(pos);
-      } else {
-        ulint col_nr;
-
-        col_nr = dict_table_has_column(table, *col_name, pos);
-        t_col = table->get_col(col_nr);
-        ut_ad(t_col);
-      }
-
-      /* Copy info. */
-      col->ind = t_col->ind;
-      col->mtype = t_col->mtype;
-      col->prtype = t_col->prtype;
-      col->len = t_col->len;
-    }
-
-    if (p->exists(dd_column_key_strings[DD_INSTANT_COLUMN_DEFAULT_NULL]) ||
-        p->exists(dd_column_key_strings[DD_INSTANT_COLUMN_DEFAULT])) {
-      dd_parse_default_value(*p, col, heap);
-    }
-
-    dd_table_close(table, thd, &mdl, true);
-    delete p;
-  } else {
-    delete p;
-    mtr_commit(mtr);
-    return false;
-  }
-
-  /* Report the virtual column number */
-  if (col->prtype & DATA_VIRTUAL) {
-    ut_ad(vcol != nullptr);
-    ut_ad(v_pos != 0);
-    ut_ad(is_virtual);
-
-    *nth_v_col = dict_get_v_col_pos(v_pos);
-  } else {
-    *nth_v_col = ULINT_UNDEFINED;
-  }
-
-  return true;
-}
-
 /** Process one mysql.columns record for virtual columns
 @param[in]      heap            temp memory heap
 @param[in,out]  rec             mysql.columns record
@@ -6751,10 +6600,10 @@ bool dd_drop_fts_table(const char *name, bool file_per_table) {
   if (file_per_table) {
     dd::Object_id dd_space_id = (*dd_table->indexes().begin())->tablespace_id();
     /*
-     * In databases upgraded from MySQL versions 5.6.5 to 5.6.19,
-     * FTS tables may be located in system tablespace even if parent
-     * table is file-per-table. In this case we obviously don't want to
-     * drop the tablespace.
+    In databases upgraded from MySQL versions 5.6.5 to 5.6.19,
+    FTS tables may be located in system tablespace even if parent
+    table is file-per-table. In this case we obviously don't want to
+    drop the tablespace.
      */
     if (dd_space_id != dict_sys_t::s_dd_sys_space_id) {
       bool error = dd_drop_tablespace(client, dd_space_id);
@@ -6901,6 +6750,44 @@ bool dd_tablespace_set_id_and_state(const char *space_name, space_id_t space_id,
   return dd::commit_or_rollback_tablespace_change(thd, dd_space, dd_result);
 }
 
+bool dd_tablespace_set_space_id(const char *space_name, space_id_t space_id) {
+  THD *thd = current_thd;
+  dd::Tablespace *dd_space;
+
+  dd::cache::Dictionary_client *dc = dd::get_dd_client(thd);
+  dd::cache::Dictionary_client::Auto_releaser releaser{dc};
+  dd::String_type tsn{space_name};
+
+  bool dd_result = dc->acquire_for_modification(tsn, &dd_space);
+  if (dd_space == nullptr) {
+    return DD_FAILURE;
+  }
+
+  dd_tablespace_set_space_id(dd_space, space_id);
+
+  return dd::commit_or_rollback_tablespace_change(thd, dd_space, dd_result);
+}
+
+bool dd_tablespace_set_space_id_and_get_state(const char *space_name,
+                                              space_id_t space_id,
+                                              dd_space_states &out_state) {
+  THD *thd = current_thd;
+  dd::Tablespace *dd_space;
+
+  dd::cache::Dictionary_client *dc = dd::get_dd_client(thd);
+  dd::cache::Dictionary_client::Auto_releaser releaser{dc};
+  dd::String_type tsn{space_name};
+
+  bool dd_result = dc->acquire_for_modification(tsn, &dd_space);
+  if (dd_space == nullptr) {
+    return DD_FAILURE;
+  }
+
+  out_state = dd_tablespace_get_state_enum(dd_space, space_id);
+  dd_tablespace_set_space_id(dd_space, space_id);
+  return dd::commit_or_rollback_tablespace_change(thd, dd_space, dd_result);
+}
+
 void dd_set_discarded(dd::Table &table, bool discard) {
   ut_ad(!dd_table_is_partitioned(table));
 
@@ -6989,10 +6876,11 @@ dd_space_states dd_tablespace_get_state_enum_legacy(const dd::Properties *p,
   }
   ut_ad(space_id != SPACE_UNKNOWN);
 
-  /* Undo tablespaces have the state recorded in undo::spaces. */
+  /* Undo tablespaces have the state recorded in undo_truncate::spaces. */
   if (fsp_is_undo_tablespace(space_id)) {
-    undo::spaces->s_lock();
-    undo::Tablespace *undo_space = undo::spaces->find(undo::id2num(space_id));
+    undo_truncate::spaces->s_lock(UT_LOCATION_HERE);
+    undo_truncate::Tablespace *undo_space =
+        undo_truncate::spaces->find(undo_truncate::id2num(space_id));
 
     if (undo_space->is_active()) {
       state_enum = DD_SPACE_STATE_ACTIVE;
@@ -7001,7 +6889,7 @@ dd_space_states dd_tablespace_get_state_enum_legacy(const dd::Properties *p,
     } else {
       state_enum = DD_SPACE_STATE_INACTIVE;
     }
-    undo::spaces->s_unlock();
+    undo_truncate::spaces->s_unlock();
 
     return state_enum;
   }
@@ -7346,27 +7234,6 @@ void table_to_file(std::string &name) {
   name.assign(conv_name);
 }
 
-/** Get partition and sub-partition separator strings.
-@param[in]      is_57           true, if 5.7 style separator is needed
-@param[out]     part_sep        partition separator
-@param[out]     sub_part_sep    sub-partition separator */
-static void get_partition_separators(bool is_57, std::string &part_sep,
-                                     std::string &sub_part_sep) {
-  if (!is_57) {
-    part_sep.assign(PART_SEPARATOR);
-    sub_part_sep.assign(SUB_PART_SEPARATOR);
-    return;
-  }
-  /* 5.7 style partition separators. */
-#ifdef _WIN32
-  part_sep.assign(PART_SEPARATOR);
-  sub_part_sep.assign(SUB_PART_SEPARATOR);
-#else
-  part_sep.assign(ALT_PART_SEPARATOR);
-  sub_part_sep.assign(ALT_SUB_PART_SEPARATOR);
-#endif /* _WIN32 */
-}
-
 /** Check for partition and sub partition.
 @param[in]      dict_name       name from innodb dictionary
 @param[in]      sub_part        true, if checking sub partition
@@ -7374,26 +7241,8 @@ static void get_partition_separators(bool is_57, std::string &part_sep,
 @return true, iff partition/sub-partition exists. */
 static bool check_partition(const std::string &dict_name, bool sub_part,
                             size_t &position) {
-  std::string part_sep = sub_part ? SUB_PART_SEPARATOR : PART_SEPARATOR;
-
-  /* Check for partition separator string. */
-  position = dict_name.find(part_sep);
-
-  if (position != std::string::npos) {
-    return true;
-  }
-
-  std::string alt_sep = sub_part ? ALT_SUB_PART_SEPARATOR : ALT_PART_SEPARATOR;
-
-  /* Check for alternative partition separator. It is safe check for
-  release build server and for upgrade. */
-  position = dict_name.find(alt_sep);
-
-  if (position != std::string::npos) {
-    return true;
-  }
-
-  return false;
+  position = dict_name.find(sub_part ? SUB_PART_SEPARATOR : PART_SEPARATOR);
+  return position != std::string::npos;
 }
 
 /** Check for TMP extension name.
@@ -7554,27 +7403,16 @@ std::optional<table_name_components> parse_tablespace_path(std::string path) {
   table_info.table_name = temp_table.substr(0, hash_pos);
   file_to_table(table_info.table_name, false);
 
-  std::string part_seperator(PART_SEPARATOR);
-  std::string sub_part_seperator(SUB_PART_SEPARATOR);
-
   // Check for partitions and subpartitions
   bool has_partitions = temp_table.find(PART_SEPARATOR) != std::string::npos;
-  if (!has_partitions) {
-    has_partitions = temp_table.find(ALT_PART_SEPARATOR) != std::string::npos;
-    if (has_partitions) {
-      part_seperator = ALT_PART_SEPARATOR;
-      sub_part_seperator = ALT_SUB_PART_SEPARATOR;
-    }
-  }
-
   bool has_subpartitions =
-      temp_table.find(sub_part_seperator) != std::string::npos;
+      temp_table.find(SUB_PART_SEPARATOR) != std::string::npos;
 
   if (has_partitions) {
     // Extract partition name
     size_t part_start =
-        temp_table.find(part_seperator) + std::string(part_seperator).length();
-    size_t part_end = has_subpartitions ? temp_table.find(sub_part_seperator)
+        temp_table.find(PART_SEPARATOR) + strlen(PART_SEPARATOR);
+    size_t part_end = has_subpartitions ? temp_table.find(SUB_PART_SEPARATOR)
                                         : temp_table.find('.');
 
     ut_ad(part_end != std::string::npos);
@@ -7586,8 +7424,8 @@ std::optional<table_name_components> parse_tablespace_path(std::string path) {
 
   if (has_subpartitions) {
     // Extract subpartition name
-    size_t sub_part_start = temp_table.find(sub_part_seperator) +
-                            std::string(sub_part_seperator).length();
+    size_t sub_part_start =
+        temp_table.find(SUB_PART_SEPARATOR) + strlen(SUB_PART_SEPARATOR);
     size_t sub_part_end = temp_table.find('.');
     ut_ad(sub_part_end != std::string::npos);
     std::string temp_subpartition =
@@ -7677,11 +7515,10 @@ void build_table(const std::string &schema, const std::string &table,
 @param[in]      part            partition name
 @param[in]      sub_part        sub-partition name
 @param[in]      conv            callback to convert partition/sub-partition name
-@param[in]      is_57           if 5.7 style partition name is needed
 @param[out]     partition       partition string for dictionary table name */
 static void build_partition_low(const std::string part,
                                 const std::string sub_part, Convert_Func conv,
-                                bool is_57, std::string &partition) {
+                                std::string &partition) {
   partition.clear();
   std::string conv_str;
 
@@ -7690,14 +7527,8 @@ static void build_partition_low(const std::string part,
     ut_o(return);
   }
 
-  /* Get partition separator strings */
-  std::string part_sep;
-  std::string sub_part_sep;
-
-  get_partition_separators(is_57, part_sep, sub_part_sep);
-
   /* Append separator and partition. */
-  partition.append(part_sep);
+  partition.append(PART_SEPARATOR);
 
   conv_str.assign(part);
   if (conv) {
@@ -7710,7 +7541,7 @@ static void build_partition_low(const std::string part,
   }
 
   /* Append separator and sub-partition. */
-  partition.append(sub_part_sep);
+  partition.append(SUB_PART_SEPARATOR);
 
   conv_str.assign(sub_part);
   if (conv) {
@@ -7719,13 +7550,12 @@ static void build_partition_low(const std::string part,
   partition.append(conv_str);
 }
 
-/** Get partition and sub-partition name from DD. We convert the names to
-lower case.
+/** Get partition and sub-partition name from DD. We convert the names to lower
+case before fetching it from DD.
 @param[in]      dd_part         partition object from DD
-@param[in]      lower_case      convert to lower case name
 @param[out]     part_name       partition name
 @param[out]     sub_name        sub-partition name */
-static void get_part_from_dd(const dd::Partition *dd_part, bool lower_case,
+static void get_part_from_dd(const dd::Partition *dd_part,
                              std::string &part_name, std::string &sub_name) {
   /* Assume sub-partition and get the parent partition. */
   auto sub_part = dd_part;
@@ -7739,21 +7569,16 @@ static void get_part_from_dd(const dd::Partition *dd_part, bool lower_case,
 
   ut_ad(part->name().length() < FN_REFLEN);
 
-  part_name.assign(part->name().c_str());
+  part_name = part->name();
   /* Convert partition name to lower case. */
-  if (lower_case) {
-    to_lower(part_name);
-  }
+  to_lower(part_name);
 
   sub_name.clear();
   if (sub_part != nullptr) {
     ut_ad(sub_part->name().length() < FN_REFLEN);
-
-    sub_name.assign(sub_part->name().c_str());
+    sub_name = sub_part->name();
     /* Convert sub-partition name to lower case. */
-    if (lower_case) {
-      to_lower(sub_name);
-    }
+    to_lower(sub_name);
   }
 }
 
@@ -7762,29 +7587,10 @@ void build_partition(const dd::Partition *dd_part, std::string &partition) {
   std::string sub_name;
 
   /* Extract partition and sub-partition name from DD. */
-  get_part_from_dd(dd_part, true, part_name, sub_name);
+  get_part_from_dd(dd_part, part_name, sub_name);
 
   /* Build partition string after converting names. */
-  build_partition_low(part_name, sub_name, table_to_file, false, partition);
-}
-
-void build_57_partition(const dd::Partition *dd_part, std::string &partition) {
-  std::string part_name;
-  std::string sub_name;
-
-  /* Extract partition and sub-partition name from DD. In 5.7, partition and
-  sub-partition names are kept in same letter case as given by user. */
-  bool lower_case = false;
-
-  /* On windows, 5.7 partition sub-partition names are in lower case always. */
-#ifdef _WIN32
-  lower_case = true;
-#endif /* _WIN32 */
-
-  get_part_from_dd(dd_part, lower_case, part_name, sub_name);
-
-  /* Build partition string after converting names. */
-  build_partition_low(part_name, sub_name, table_to_file, true, partition);
+  build_partition_low(part_name, sub_name, table_to_file, partition);
 }
 
 bool match_partition(const std::string &dict_name,
@@ -7839,13 +7645,6 @@ static void get_table_parts(const std::string &dict_name, std::string &schema,
     /* Extract partition details converting to system cs. */
     get_partition(partition, true, part, sub_part);
 
-    /* During upgrade from 5.7 it is possible to have upper case
-    names from SYS tables. */
-    if (srv_is_upgrade_mode) {
-      to_lower(part);
-      to_lower(sub_part);
-    }
-
 #ifdef UNIV_DEBUG
     /* Validate that the names are in lower case. */
     std::string save_part(part);
@@ -7859,7 +7658,7 @@ static void get_table_parts(const std::string &dict_name, std::string &schema,
 
     /* Build partition string. No conversion required. */
     partition.clear();
-    build_partition_low(part, sub_part, nullptr, false, partition);
+    build_partition_low(part, sub_part, nullptr, partition);
   }
 }
 
@@ -7886,35 +7685,6 @@ void convert_to_space(std::string &dict_name) {
   build_table(schema, table, partition, is_tmp, false, dict_name);
 
   ut_ad(dict_name.length() < dict_name::MAX_SPACE_NAME_LEN);
-}
-
-void rebuild_space(const std::string &dict_name, std::string &space_name) {
-  std::string schema;
-  std::string table;
-  std::string partition;
-  bool is_tmp = false;
-
-  /* Get all table parts converted to system cs. */
-  get_table_parts(dict_name, schema, table, partition, is_tmp);
-
-  if (is_tmp) {
-    partition.append(TMP_POSTFIX);
-  }
-
-  auto part_len = partition.length();
-  auto space_len = space_name.length();
-
-  ut_ad(space_len > part_len);
-
-  if (space_len > part_len) {
-    auto part_pos = space_len - part_len;
-
-    std::string space_part = space_name.substr(part_pos);
-    if (space_part.compare(partition) == 0) {
-      return;
-    }
-    space_name.replace(part_pos, std::string::npos, partition);
-  }
 }
 
 void rebuild(std::string &dict_name) {
@@ -7944,7 +7714,7 @@ void rebuild(std::string &dict_name) {
 
     /* Build partition string converting to file cs. */
     partition.clear();
-    build_partition_low(part, sub_part, table_to_file, false, partition);
+    build_partition_low(part, sub_part, table_to_file, partition);
   }
 
   /* Re-build the table name. No cs conversion required. */

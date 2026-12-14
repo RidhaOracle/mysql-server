@@ -4,8 +4,8 @@
 # Join on two integer columns.
 CREATE TABLE t1 (col1 INTEGER);
 CREATE TABLE t2 (col1 INTEGER);
-INSERT INTO t1 VALUES (1), (3), (5), (7);
-INSERT INTO t2 VALUES (1), (2), (5), (6);
+INSERT INTO t1 VALUES (1), (3), (5), (7), (7), (7);
+INSERT INTO t2 VALUES (1), (2), (5), (6), (6), (6);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
@@ -14,12 +14,14 @@ EXPLAIN FORMAT=tree
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 = t2.col1 ORDER BY t1.col1;
 EXPLAIN
 -> Sort: t1.col1
-    -> Stream results  (cost=2.5 rows=4)
-        -> Inner hash join (t2.col1 = t1.col1)  (cost=2.5 rows=4)
-            -> Table scan on t2  (cost=0.0875 rows=4)
+    -> Stream results  (rows=6)
+        -> Inner hash join (t2.col1 = t1.col1)  (rows=6)
+            -> Table scan on t2  (rows=6)
             -> Hash
-                -> Table scan on t1  (cost=0.65 rows=4)
+                -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`col1` = `test`.`t1`.`col1`) order by `test`.`t1`.`col1`
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 = t2.col1 ORDER BY t1.col1;
 col1	col1
 1	1
@@ -28,8 +30,8 @@ DROP TABLE t1, t2;
 # Join on a integer column and a string column.
 CREATE TABLE t1 (col1 INTEGER);
 CREATE TABLE t2 (col1 VARCHAR(255));
-INSERT INTO t1 VALUES (1), (3), (5), (7);
-INSERT INTO t2 VALUES (1), (2), (5), (6);
+INSERT INTO t1 VALUES (1), (3), (5), (7), (7), (7);
+INSERT INTO t2 VALUES (1), (2), (5), (6), (6), (6);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
@@ -38,12 +40,14 @@ EXPLAIN FORMAT=tree
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 = t2.col1 ORDER BY t1.col1;
 EXPLAIN
 -> Sort: t1.col1
-    -> Stream results  (cost=2.5 rows=4)
-        -> Inner hash join (cast(t1.col1 as double) = cast(t2.col1 as double))  (cost=2.5 rows=4)
-            -> Table scan on t2  (cost=0.0875 rows=4)
+    -> Stream results  (rows=6)
+        -> Inner hash join (cast(t1.col1 as double) = cast(t2.col1 as double))  (rows=6)
+            -> Table scan on t2  (rows=6)
             -> Hash
-                -> Table scan on t1  (cost=0.65 rows=4)
+                -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (cast(`test`.`t1`.`col1` as double) = cast(`test`.`t2`.`col1` as double)) order by `test`.`t1`.`col1`
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 = t2.col1 ORDER BY t1.col1;
 col1	col1
 1	1
@@ -74,6 +78,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`col1` = `test`.`t1`.`col1`)
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 = t2.col1 ORDER BY t1.col1;
 col1	col1
 2018-01-01 00:00:00.000000	2018-01-01 00:00:00.000000
@@ -86,6 +92,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` <=> `test`.`t2`.`col1`)
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 <=> t2.col1 ORDER BY t1.col1;
 col1	col1
 2018-01-01 00:00:00.000000	2018-01-01 00:00:00.000000
@@ -100,20 +108,23 @@ DROP TABLE t1, t2;
 # Join on a string and datetime column, where datetime comparison is
 # picked.
 CREATE TABLE t1 (a DATETIME);
-INSERT INTO t1 VALUES ('2001-01-01 00:00:00'), (NULL);
+INSERT INTO t1 VALUES ('2001-01-01 00:00:00'), (NULL), ('2002-01-01 00:00:00'),
+('2002-01-01 00:00:00'), ('2002-01-01 00:00:00'), ('2002-01-01 00:00:00');
 CREATE TABLE t2 (b VARCHAR(64));
-INSERT INTO t2 VALUES ('2001#01#01'), (NULL), (NULL);
+INSERT INTO t2 VALUES ('2001#01#01'), (NULL), (NULL), ('1999-01-01'), ('1999-01-01'), ('1999-01-01');
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE a=b;
 EXPLAIN
--> Inner hash join (t1.a = cast(t2.b as datetime(6)))  (rows=2)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t1.a = cast(t2.b as datetime(6)))  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=2)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`a` AS `a`,`test`.`t2`.`b` AS `b` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`a` = cast(`test`.`t2`.`b` as datetime(6)))
 SELECT * FROM t1, t2 WHERE a=b;
 a	b
 2001-01-01 00:00:00	2001#01#01
@@ -121,11 +132,13 @@ Warnings:
 Warning	4095	Delimiter '#' in position 4 in datetime value '2001#01#01' at row 1 is deprecated. Prefer the standard '-'.
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE a<=>b;
 EXPLAIN
--> Inner hash join (t1.a <=> cast(t2.b as datetime(6)))  (rows=2)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t1.a <=> cast(t2.b as datetime(6)))  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=2)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`a` AS `a`,`test`.`t2`.`b` AS `b` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`a` <=> cast(`test`.`t2`.`b` as datetime(6)))
 SELECT * FROM t1, t2 WHERE a<=>b;
 a	b
 2001-01-01 00:00:00	2001#01#01
@@ -151,6 +164,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`col1` = `test`.`t1`.`col1`)
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 = t2.col1 ORDER BY t1.col1;
 col1	col1
 0	0
@@ -164,6 +179,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` <=> `test`.`t2`.`col1`)
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 <=> t2.col1;
 col1	col1
 0	0
@@ -188,6 +205,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`col1` = `test`.`t1`.`col1`)
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 = t2.col1 ORDER BY t1.col1;
 col1	col1
 0.00	0.00
@@ -202,6 +221,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` <=> `test`.`t2`.`col1`)
 SELECT t1.col1, t2.col1 FROM t1 JOIN t2 ON t1.col1 <=> t2.col1;
 col1	col1
 0.00	0.00
@@ -215,31 +236,35 @@ DROP TABLE t1, t2;
 # zeroes should compare equally.
 CREATE TABLE t1 (col1 BIGINT);
 CREATE TABLE t2 (col1 DECIMAL(64,30));
-INSERT INTO t1 VALUES (0), (1), (5), (NULL);
+INSERT INTO t1 VALUES (0), (1), (5), (10), (10), (NULL);
 INSERT INTO t2 VALUES (0), (0.1), (0.000000000000000000000000000001),
-(5.000000000000000000000000000000), (NULL);
+(5.000000000000000000000000000000), (6), (NULL);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1,t2 WHERE t1.col1 = t2.col1;
 EXPLAIN
--> Inner hash join (t1.col1 = t2.col1)  (rows=4)
-    -> Table scan on t2  (rows=5)
+-> Inner hash join (t1.col1 = t2.col1)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=4)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` = `test`.`t2`.`col1`)
 SELECT * FROM t1,t2 WHERE t1.col1 = t2.col1;
 col1	col1
 0	0.000000000000000000000000000000
 5	5.000000000000000000000000000000
 EXPLAIN FORMAT=tree SELECT * FROM t1,t2 WHERE t1.col1 <=> t2.col1;
 EXPLAIN
--> Inner hash join (t1.col1 <=> t2.col1)  (rows=4)
-    -> Table scan on t2  (rows=5)
+-> Inner hash join (t1.col1 <=> t2.col1)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=4)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` <=> `test`.`t2`.`col1`)
 SELECT * FROM t1,t2 WHERE t1.col1 <=> t2.col1;
 col1	col1
 0	0.000000000000000000000000000000
@@ -248,29 +273,33 @@ NULL	NULL
 DROP TABLE t1, t2;
 CREATE TABLE t1 (col1 DECIMAL(5));
 CREATE TABLE t2 (col1 BIGINT);
-INSERT INTO t1 VALUES (1), (NULL);
-INSERT INTO t2 VALUES (1), (0), (NULL);
+INSERT INTO t1 VALUES (1), (2), (2), (2), (2), (NULL);
+INSERT INTO t2 VALUES (1), (0), (3), (3), (3), (NULL);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1,t2 where t1.col1=t2.col1;
 EXPLAIN
--> Inner hash join (t1.col1 = t2.col1)  (rows=2)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t1.col1 = t2.col1)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=2)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` = `test`.`t2`.`col1`)
 SELECT * FROM t1,t2 where t1.col1=t2.col1;
 col1	col1
 1	1
 EXPLAIN FORMAT=tree SELECT * FROM t1,t2 where t1.col1<=>t2.col1;
 EXPLAIN
--> Inner hash join (t1.col1 <=> t2.col1)  (rows=2)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t1.col1 <=> t2.col1)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=2)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` <=> `test`.`t2`.`col1`)
 SELECT * FROM t1,t2 where t1.col1<=>t2.col1;
 col1	col1
 1	1
@@ -279,30 +308,34 @@ DROP TABLE t1, t2;
 # Bit fields, which is a bit different depending on the storage engine.
 create table t1 (id1 int, b1 bit(1)) engine = myisam;
 create table t2 (id2 int, b2 bit(1)) engine = myisam;
-insert into t1 values (2, 0), (3, 1), (null, null);
-insert into t2 values (2, 1), (3, 0), (null, null);
+insert into t1 values (2, 0), (3, 1), (4, 0), (4, 0), (4, 0), (null, null);
+insert into t2 values (2, 1), (3, 0), (5, 0), (5, 0), (5, 0), (null, null);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE id1 = id2;
 EXPLAIN
--> Inner hash join (t2.id2 = t1.id1)  (rows=3)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t2.id2 = t1.id1)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=3)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`id1` AS `id1`,`test`.`t1`.`b1` AS `b1`,`test`.`t2`.`id2` AS `id2`,`test`.`t2`.`b2` AS `b2` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`id2` = `test`.`t1`.`id1`)
 SELECT id1, HEX(b1), id2, HEX(b2) FROM t1, t2 WHERE id1 = id2;
 id1	HEX(b1)	id2	HEX(b2)
 2	0	2	1
 3	1	3	0
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE id1 <=> id2;
 EXPLAIN
--> Inner hash join (t1.id1 <=> t2.id2)  (rows=3)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t1.id1 <=> t2.id2)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=3)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`id1` AS `id1`,`test`.`t1`.`b1` AS `b1`,`test`.`t2`.`id2` AS `id2`,`test`.`t2`.`b2` AS `b2` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`id1` <=> `test`.`t2`.`id2`)
 SELECT id1, HEX(b1), id2, HEX(b2) FROM t1, t2 WHERE id1 <=> id2;
 id1	HEX(b1)	id2	HEX(b2)
 2	0	2	1
@@ -311,30 +344,34 @@ NULL	NULL	NULL	NULL
 DROP TABLE t1, t2;
 create table t1 (id1 int, b1 bit(64)) engine = innodb;
 create table t2 (id2 int, b2 bit(64)) engine = innodb;
-insert into t1 values (2, 0), (3, 2), (null, null);
-insert into t2 values (2, 2), (3, 0), (null, null);
+insert into t1 values (2, 0), (3, 2), (4, 4), (4, 4), (4, 4), (null, null);
+insert into t2 values (2, 2), (3, 0), (5, 4), (5, 4), (5, 4), (null, null);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE id1 = id2;
 EXPLAIN
--> Inner hash join (t2.id2 = t1.id1)  (rows=3)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t2.id2 = t1.id1)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=3)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`id1` AS `id1`,`test`.`t1`.`b1` AS `b1`,`test`.`t2`.`id2` AS `id2`,`test`.`t2`.`b2` AS `b2` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`id2` = `test`.`t1`.`id1`)
 SELECT id1, HEX(b1), id2, HEX(b2) FROM t1, t2 WHERE id1 = id2;
 id1	HEX(b1)	id2	HEX(b2)
 2	0	2	2
 3	2	3	0
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE id1 <=> id2;
 EXPLAIN
--> Inner hash join (t1.id1 <=> t2.id2)  (rows=3)
-    -> Table scan on t2  (rows=3)
+-> Inner hash join (t1.id1 <=> t2.id2)  (rows=6)
+    -> Table scan on t2  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=3)
+        -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`id1` AS `id1`,`test`.`t1`.`b1` AS `b1`,`test`.`t2`.`id2` AS `id2`,`test`.`t2`.`b2` AS `b2` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`id1` <=> `test`.`t2`.`id2`)
 SELECT id1, HEX(b1), id2, HEX(b2) FROM t1, t2 WHERE id1 <=> id2;
 id1	HEX(b1)	id2	HEX(b2)
 2	0	2	2
@@ -344,30 +381,34 @@ DROP TABLE t1, t2;
 # See that we handle NULL values properly.
 CREATE TABLE t1 (col1 VARCHAR(255));
 CREATE TABLE t2 (col1 VARCHAR(255));
-INSERT INTO t1 VALUES (NULL), ('a');
-INSERT INTO t2 VALUES (''), (NULL), ('x'), ('y');
+INSERT INTO t1 VALUES (NULL), ('a'), ('a'), ('a'), ('a'), ('a');
+INSERT INTO t2 VALUES (''), (NULL), ('x'), ('y'), ('y'), ('y');
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE t1.col1 = t2.col1;
 EXPLAIN
--> Filter: (t2.col1 = t1.col1)  (rows=2)
-    -> Inner hash join (<hash>(t2.col1)=<hash>(t1.col1))  (rows=2)
-        -> Table scan on t2  (rows=4)
+-> Filter: (t2.col1 = t1.col1)  (rows=6)
+    -> Inner hash join (<hash>(t2.col1)=<hash>(t1.col1))  (rows=6)
+        -> Table scan on t2  (rows=6)
         -> Hash
-            -> Table scan on t1  (rows=2)
+            -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`col1` = `test`.`t1`.`col1`)
 SELECT * FROM t1, t2 WHERE t1.col1 = t2.col1;
 col1	col1
 EXPLAIN FORMAT=tree SELECT * FROM t1, t2 WHERE t1.col1 <=> t2.col1;
 EXPLAIN
--> Filter: (t1.col1 <=> t2.col1)  (rows=2)
-    -> Inner hash join (<hash>(t1.col1)=<hash>(t2.col1))  (rows=2)
-        -> Table scan on t2  (rows=4)
+-> Filter: (t1.col1 <=> t2.col1)  (rows=6)
+    -> Inner hash join (<hash>(t1.col1)=<hash>(t2.col1))  (rows=6)
+        -> Table scan on t2  (rows=6)
         -> Hash
-            -> Table scan on t1  (rows=2)
+            -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` <=> `test`.`t2`.`col1`)
 SELECT * FROM t1, t2 WHERE t1.col1 <=> t2.col1;
 col1	col1
 NULL	NULL
@@ -404,6 +445,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t1  (rows=1024)
 
+Warnings:
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)`,sum(`test`.`t2`.`col1`) AS `SUM(t2.col1)` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`col1` = `test`.`t1`.`col1`)
 TRUNCATE performance_schema.file_summary_by_event_name;
 SELECT COUNT_STAR > 0 FROM performance_schema.file_summary_by_event_name
 WHERE event_name LIKE '%hash_join%';
@@ -515,6 +558,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t1  (rows=129)
 
+Warnings:
+Note	1003	/* select#1 */ select count(0) AS `COUNT(*)`,sum(length(`test`.`t1`.`text_col`)) AS `SUM(LENGTH(t1.text_col))`,sum(`t2`.`bigint_col`) AS `SUM(t2.bigint_col)` from `test`.`t1` join `test`.`t1` `t2` where (`t2`.`int_col` = `test`.`t1`.`int_col`)
 SELECT
 COUNT(*),
 SUM(LENGTH(t1.text_col)),
@@ -546,6 +591,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t1  (rows=129)
 
+Warnings:
+Note	1003	/* select#1 */ select count(0) AS `COUNT(*)`,sum(length(`test`.`t1`.`text_col`)) AS `SUM(LENGTH(t1.text_col))`,sum(`t2`.`bigint_col`) AS `SUM(t2.bigint_col)` from `test`.`t1` join `test`.`t1` `t2` where (`test`.`t1`.`int_col` <=> `t2`.`int_col`)
 SELECT
 COUNT(*),
 SUM(LENGTH(t1.text_col)),
@@ -571,19 +618,21 @@ SET optimizer_switch="materialization=off,firstmatch=off";
 CREATE TABLE t1 (i BIGINT);
 CREATE TABLE t2 (i BIGINT);
 INSERT INTO t1 VALUES (1), (2), (3);
-INSERT INTO t2 VALUES (2), (3);
+INSERT INTO t2 VALUES (2), (3), (4);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t2 WHERE (t2.i) IN (SELECT t1.i FROM t1);
 EXPLAIN
--> Remove duplicate t2 rows using temporary table (weedout)  (rows=2)
-    -> Inner hash join (t1.i = t2.i)  (rows=2)
+-> Remove duplicate t2 rows using temporary table (weedout)  (rows=3)
+    -> Inner hash join (t1.i = t2.i)  (rows=3)
         -> Table scan on t1  (rows=3)
         -> Hash
-            -> Table scan on t2  (rows=2)
+            -> Table scan on t2  (rows=3)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t2`.`i` AS `i` from `test`.`t2` semi join (`test`.`t1`) where (`test`.`t1`.`i` = `test`.`t2`.`i`)
 SELECT * FROM t2 WHERE (t2.i) IN (SELECT t1.i FROM t1);
 i
 2
@@ -617,12 +666,14 @@ EXPLAIN FORMAT=tree
 SELECT COUNT(*) FROM t2 WHERE (t2.i) IN (SELECT t1.i FROM t1);
 EXPLAIN
 -> Aggregate: count(0)  (rows=1)
-    -> Remove duplicate t2 rows using temporary table (weedout)  (rows=157286)
-        -> Inner hash join (t1.i = t2.i)  (rows=157286)
+    -> Remove duplicate t2 rows using temporary table (weedout)  (rows=235930)
+        -> Inner hash join (t1.i = t2.i)  (rows=235930)
             -> Table scan on t1  (rows=1536)
             -> Hash
-                -> Table scan on t2  (rows=1024)
+                -> Table scan on t2  (rows=1536)
 
+Warnings:
+Note	1003	/* select#1 */ select count(0) AS `COUNT(*)` from `test`.`t2` semi join (`test`.`t1`) where (`test`.`t1`.`i` = `test`.`t2`.`i`)
 TRUNCATE performance_schema.file_summary_by_event_name;
 SELECT COUNT_STAR > 0 FROM performance_schema.file_summary_by_event_name
 WHERE event_name LIKE '%hash_join%';
@@ -657,6 +708,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=10)
 
+Warnings:
+Note	1003	/* select#1 */ select `t1`.`a` AS `a`,`t1`.`b` AS `b`,`t1`.`c` AS `c`,`t1`.`d` AS `d`,`t2`.`a` AS `a`,`t2`.`b` AS `b`,`t2`.`c` AS `c`,`t2`.`d` AS `d` from `test`.`t` `t1` join `test`.`t` `t2` where ((`t2`.`c` = `t1`.`c`) and (`t2`.`a` = `t1`.`a`) and (`t1`.`b` <=> `t2`.`b`) and (`t1`.`d` <=> `t2`.`d`))
 SELECT * FROM t t1, t t2
 WHERE t1.a = t2.a AND t1.b <=> t2.b AND t1.c = t2.c AND t1.d <=> t2.d;
 a	b	c	d	a	b	c	d
@@ -674,8 +727,8 @@ DROP TABLE t;
 # make this query deterministic.
 CREATE TABLE t1 (col1 INTEGER);
 CREATE TABLE t2 (col1 INTEGER);
-INSERT INTO t1 VALUES (1), (2);
-INSERT INTO t2 VALUES (1), (2);
+INSERT INTO t1 VALUES (1), (2), (3), (3), (3), (3);
+INSERT INTO t2 VALUES (1), (2), (4), (4), (4), (4);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
@@ -690,12 +743,14 @@ WHERE
 t1.col1 = t2.col1
 AND t1.col1 = FLOOR(RAND() / 2 + 2);
 EXPLAIN
--> Filter: (t1.col1 = floor(((rand() / 2) + 2)))  (rows=2)
-    -> Inner hash join (t2.col1 = t1.col1)  (rows=2)
-        -> Table scan on t2  (rows=2)
+-> Filter: (t1.col1 = floor(((rand() / 2) + 2)))  (rows=6)
+    -> Inner hash join (t2.col1 = t1.col1)  (rows=6)
+        -> Table scan on t2  (rows=6)
         -> Hash
-            -> Table scan on t1  (rows=2)
+            -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where ((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t1`.`col1` = floor(((rand() / 2) + 2))))
 SELECT
 t1.col1,
 t2.col1
@@ -713,8 +768,7 @@ DROP TABLE t1, t2;
 CREATE TABLE c (
 col1 varchar(1)
 ) ENGINE = myisam;
-INSERT INTO c VALUES ('w');
-INSERT INTO c VALUES ('d');
+INSERT INTO c VALUES ('a'), ('b'), ('c'), ('d'), ('e'), ('f');
 ANALYZE TABLE c;
 Table	Op	Msg_type	Msg_text
 test.c	analyze	status	OK
@@ -724,19 +778,25 @@ FROM
 JOIN (SELECT * FROM c) AS table2
 ON table2.col1 = table1.col1;
 EXPLAIN
--> Inner hash join (c.col1 = c.col1)  (rows=2)
-    -> Table scan on c  (rows=2)
+-> Inner hash join (c.col1 = c.col1)  (rows=6)
+    -> Table scan on c  (rows=6)
     -> Hash
-        -> Table scan on c  (rows=2)
+        -> Table scan on c  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`c`.`col1` AS `col1`,`test`.`c`.`col1` AS `col1` from `test`.`c` join `test`.`c` where (`test`.`c`.`col1` = `test`.`c`.`col1`)
 SELECT *
 FROM
 (SELECT * FROM c) AS table1
 JOIN (SELECT * FROM c) AS table2
 ON table2.col1 = table1.col1;
 col1	col1
-w	w
+a	a
+b	b
+c	c
 d	d
+e	e
+f	f
 DROP TABLE c;
 # This query ends up with a BNL between t3 and t2. Ensure that we don't
 # end up with a hash join like:
@@ -753,24 +813,30 @@ SET optimizer_switch='firstmatch=off';
 CREATE TABLE t1 (i INTEGER) ENGINE = MyISAM;
 CREATE TABLE t2 (i INTEGER) ENGINE = MyISAM;
 CREATE TABLE t3 (i INTEGER) ENGINE = MyISAM;
-INSERT INTO t1 VALUES (2);
-INSERT INTO t2 VALUES (2);
+INSERT INTO t1 VALUES (2), (3), (3), (3), (3), (3);
+INSERT INTO t2 VALUES (2), (4), (4), (4), (4), (4);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
+# Note: plan change with new hypergraph cost model.
+# Seems to avoid the undesirable plan.
 EXPLAIN FORMAT=tree
 SELECT * FROM t1 WHERE (t1.i) IN  (SELECT t3.i FROM t2 STRAIGHT_JOIN t3);
 EXPLAIN
--> Constant row from <subquery2>  (rows=1)
-    -> Materialize with deduplication  (rows=0)
-        -> Filter: (t3.i is not null)  (rows=0)
-            -> Inner hash join (no condition)  (rows=0)
-                -> Filter: (t3.i = '2')  (rows=0)
-                    -> Table scan on t3  (rows=0)
-                -> Hash
-                    -> Table scan on t2  (rows=1)
+-> Inner hash join (t1.i = `<subquery2>`.i)  (rows=0)
+    -> Table scan on t1  (rows=6)
+    -> Hash
+        -> Table scan on <subquery2>  (rows=0)
+            -> Materialize with deduplication  (rows=0)
+                -> Filter: (t3.i is not null)  (rows=0)
+                    -> Inner hash join (no condition)  (rows=0)
+                        -> Table scan on t3  (rows=0)
+                        -> Hash
+                            -> Table scan on t2  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`i` AS `i` from `test`.`t1` semi join (`test`.`t2` straight_join `test`.`t3`) where (`test`.`t1`.`i` = `<subquery2>`.`i`)
 SELECT * FROM t1 WHERE (t1.i) IN  (SELECT t3.i FROM t2 STRAIGHT_JOIN t3);
 i
 DROP TABLE t1,t2,t3;
@@ -792,6 +858,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=2)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`a` AS `a`,`test`.`t1`.`b` AS `b`,`test`.`t3`.`a` AS `a`,`test`.`t3`.`b` AS `b` from `test`.`t1` join `test`.`t3` where ((`test`.`t3`.`a` = `test`.`t1`.`a`) and (`test`.`t3`.`b` = (`test`.`t1`.`a` + 9)))
 SELECT * FROM t1, t3 WHERE t3.b = t1.a + 9 AND t3.a = t1.a;
 a	b	a	b
 1	NULL	1	10
@@ -801,19 +869,21 @@ DROP TABLE t1,t3;
 # but still uses join buffering.
 CREATE TABLE t1 (col1 INTEGER);
 CREATE TABLE t2 (col1 INTEGER);
-INSERT INTO t1 VALUES (1), (2);
-INSERT INTO t2 VALUES (2);
+INSERT INTO t1 VALUES (1), (2), (3), (3), (3), (3), (3), (3), (3), (3);
+INSERT INTO t2 VALUES (2), (4), (4), (4), (4), (4), (4), (4), (4), (4);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1 LEFT JOIN t2 ON t1.col1 = t2.col1;
 EXPLAIN
--> Left hash join (t2.col1 = t1.col1)  (rows=2)
-    -> Table scan on t1  (rows=2)
+-> Left hash join (t2.col1 = t1.col1)  (rows=100)
+    -> Table scan on t1  (rows=10)
     -> Hash
-        -> Table scan on t2  (rows=1)
+        -> Table scan on t2  (rows=10)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` left join `test`.`t2` on((`test`.`t2`.`col1` = `test`.`t1`.`col1`)) where true
 DROP TABLE t1, t2;
 # See that we can replace a BNL with hash join, even if we have extra
 # join conditions that are not equi-join conditions. The result should be
@@ -821,8 +891,8 @@ DROP TABLE t1, t2;
 # the join.
 CREATE TABLE t1 (col1 INTEGER, col2 INTEGER);
 CREATE TABLE t2 (col1 INTEGER, col2 INTEGER);
-INSERT INTO t1 VALUES (1, 1), (2, 2), (3, 3);
-INSERT INTO t2 VALUES (1, 1), (2, 4), (3, 6);
+INSERT INTO t1 VALUES (1, 1), (2, 2), (3, 3), (4, 3), (4, 3), (4, 3);
+INSERT INTO t2 VALUES (1, 1), (2, 4), (3, 6), (5, 3), (5, 3), (5, 3);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
@@ -830,12 +900,14 @@ test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree
 SELECT * FROM t1 JOIN t2 ON t1.col1 = t2.col1 AND t1.col2 < t2.col2;
 EXPLAIN
--> Filter: (t1.col2 < t2.col2)  (rows=3)
-    -> Inner hash join (t2.col1 = t1.col1)  (rows=3)
-        -> Table scan on t2  (rows=3)
+-> Filter: (t1.col2 < t2.col2)  (rows=6)
+    -> Inner hash join (t2.col1 = t1.col1)  (rows=6)
+        -> Table scan on t2  (rows=6)
         -> Hash
-            -> Table scan on t1  (rows=3)
+            -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t1`.`col2` AS `col2`,`test`.`t2`.`col1` AS `col1`,`test`.`t2`.`col2` AS `col2` from `test`.`t1` join `test`.`t2` where ((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t1`.`col2` < `test`.`t2`.`col2`))
 SELECT * FROM t1 JOIN t2 ON t1.col1 = t2.col1 AND t1.col2 < t2.col2;
 col1	col2	col1	col2
 2	2	2	4
@@ -846,6 +918,8 @@ INSERT INTO t1 VALUES (1), (1), (1), (1), (1), (1), (1), (1), (1), (1);
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
+# Should use hash joins only, since there are no indexes that could
+# help speed up nested loop joins.
 EXPLAIN FORMAT=tree SELECT SUM(t1.col1)
 FROM t1, t1 t2, t1 t3, t1 t4, t1 t5, t1 t6;
 EXPLAIN
@@ -867,6 +941,8 @@ EXPLAIN
                                         -> Hash
                                             -> Table scan on t1  (rows=10)
 
+Warnings:
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)` from `test`.`t1` join `test`.`t1` `t2` join `test`.`t1` `t3` join `test`.`t1` `t4` join `test`.`t1` `t5` join `test`.`t1` `t6`
 SELECT SUM(t1.col1) FROM t1, t1 t2, t1 t3, t1 t4, t1 t5, t1 t6;
 SUM(t1.col1)
 1000000
@@ -888,31 +964,34 @@ DROP TABLE t1;
 CREATE TABLE t1 (col1 INT);
 CREATE TABLE t2 (col1 INT);
 CREATE TABLE t3 (col1 INT);
-INSERT INTO t1 VALUES (1), (2), (3);
-INSERT INTO t2 VALUES (1), (2), (3);
-INSERT INTO t3 VALUES (1), (2), (3);
+INSERT INTO t1 VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9);
+INSERT INTO t2 VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9);
+INSERT INTO t3 VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9);
 ANALYZE TABLE t1, t2, t3;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 test.t3	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT STRAIGHT_JOIN * FROM t1
-JOIN t2 ON t1.col1 + 10 = t2.col1
+JOIN t2 ON t1.col1 + 999 = t2.col1
 JOIN t3 ON t2.col1 = t3.col1;
 EXPLAIN
--> Inner hash join (t3.col1 = t2.col1)  (rows=3)
-    -> Table scan on t3  (rows=3)
+-> Inner hash join (t3.col1 = t2.col1)  (rows=9)
+    -> Table scan on t3  (rows=9)
     -> Hash
-        -> Inner hash join ((t1.col1 + 10) = t2.col1)  (rows=3)
-            -> Table scan on t2  (rows=3)
+        -> Inner hash join ((t1.col1 + 999) = t2.col1)  (rows=9)
+            -> Table scan on t2  (rows=9)
             -> Hash
-                -> Table scan on t1  (rows=3)
+                -> Table scan on t1  (rows=9)
 
+Warnings:
+Note	1003	/* select#1 */ select straight_join `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1`,`test`.`t3`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` join `test`.`t3` where ((`test`.`t3`.`col1` = `test`.`t2`.`col1`) and ((`test`.`t1`.`col1` + 999) = `test`.`t2`.`col1`))
+# The test doesn't specify what we expect here, rendering it meaningless and unmaintainable.
 SELECT SUM(variable_value) AS Total_handler_reads
 FROM performance_schema.session_status
 WHERE variable_name LIKE 'Handler_read%';
 Total_handler_reads
-12
+24
 DROP TABLE t1, t2, t3;
 #
 # Bug#29898802	WL#2241: SIG6 IN HASH_JOIN_BUFFER::LOADINTOTABLEBUFFERS()
@@ -925,11 +1004,12 @@ col_varchar_key varchar(1),
 PRIMARY KEY (pk),
 KEY idx_CC_col_varchar_key (col_varchar_key)
 );
-INSERT INTO t1 VALUES (1,'n','X'),(2,'Y','8'),(3,'R','l');
+INSERT INTO t1 VALUES (1,'n','X'), (2,'Y','8'), (3,'R','l'), (4,'a','b'), (5,'c','d'), (6,'e','f');
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT
+SQL_SMALL_RESULT # Fix one plan between streaming and temp-table-aggregate
 t1.col_varchar_key AS field1
 FROM
 (t1, t1 as alias1)
@@ -946,19 +1026,21 @@ alias2.col_varchar_key >= t1.col_varchar
 GROUP BY
 field1;
 EXPLAIN
--> Table scan on <temporary>  (rows=27)
-    -> Temporary table with deduplication  (rows=27)
-        -> Inner hash join (no condition)  (rows=27)
-            -> Covering index scan on alias1 using idx_CC_col_varchar_key  (rows=3)
+-> Table scan on <temporary>  (rows=216)
+    -> Temporary table with deduplication  (rows=216)
+        -> Inner hash join (no condition)  (rows=216)
+            -> Covering index scan on alias1 using idx_CC_col_varchar_key  (rows=6)
             -> Hash
-                -> Nested loop antijoin  (rows=9)
-                    -> Table scan on t1  (rows=3)
-                    -> Filter: (alias2.col_varchar_key >= t1.col_varchar)  (rows=3)
-                        -> Index range scan on alias2 (re-planned for each iteration)  (rows=3)
+                -> Nested loop antijoin  (rows=36)
+                    -> Table scan on t1  (rows=6)
+                    -> Filter: (alias2.col_varchar_key >= t1.col_varchar)  (rows=6)
+                        -> Index range scan on alias2 (re-planned for each iteration)  (rows=6)
 
 Warnings:
 Note	1276	Field or reference 'test.t1.col_varchar' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select sql_small_result `test`.`t1`.`col_varchar_key` AS `field1` from `test`.`t1` join `test`.`t1` `alias1` anti join (`test`.`t1` `alias2`) on(((`alias2`.`col_varchar_key` >= `test`.`t1`.`col_varchar`))) where true group by `field1`
 SELECT
+SQL_SMALL_RESULT # Fix one plan between streaming and temp-table-aggregate
 t1.col_varchar_key AS field1
 FROM
 (t1, t1 as alias1)
@@ -998,8 +1080,10 @@ EXPLAIN
     -> Table scan on t2  (rows=5)
     -> Hash
         -> Filter: json'"1"' member of (cast(json_extract(col_json,_utf8mb4'$[*]') as char(40) array))  (rows=2)
-            -> Index lookup on t1 using mv_idx (cast(json_extract(col_json,_utf8mb4'$[*]') as char(40) array)=json'"1"')  (rows=2)
+            -> Index lookup on t1 using mv_idx (cast(json_extract(col_json,_utf8mb4'$[*]') as char(40) array) = json'"1"')  (rows=2)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col_int_key` AS `field1`,`test`.`t2`.`col_int` AS `field2` from `test`.`t2` join `test`.`t1` where json'"1"' member of (cast(json_extract(`col_json`,_utf8mb4'$[*]') as char(40) array))
 SELECT t1.col_int_key AS field1, t2.col_int AS field2 FROM t2
 JOIN t1 ON 1 WHERE (CAST("1" AS JSON) MEMBER OF( t1.col_json->'$[*]'));
 DROP TABLE t1,t2;
@@ -1027,6 +1111,9 @@ ANALYZE TABLE a, b;
 Table	Op	Msg_type	Msg_text
 test.a	analyze	status	OK
 test.b	analyze	status	OK
+# It will be difficult to trigger the same plan using the hypergraph optimizer
+# and to keep it stable under cost model changes. We avoid changing the original
+# test so that it at least tests for the bug with the original optimizer.
 EXPLAIN FORMAT=tree SELECT 1 FROM (b AS table1
 INNER JOIN a AS table2 ON table2.pk = table1.pk OR table1.col_varchar < 'D')
 WHERE (NOT EXISTS
@@ -1048,6 +1135,7 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.table1.pk' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select 1 AS `1` from `test`.`b` `table1` join `test`.`a` `table2` anti join (`test`.`b` `alias3` straight_join `test`.`a` `alias4`) on(((`alias4`.`col_varchar` = `alias3`.`col_varchar_key`) and (`alias3`.`pk` >= `table1`.`pk`))) where ((`table1`.`pk` = `table2`.`pk`) or (`table1`.`col_varchar` < 'D'))
 SELECT 1 FROM (b AS table1
 INNER JOIN a AS table2 ON table2.pk = table1.pk OR table1.col_varchar < 'D')
 WHERE (NOT EXISTS
@@ -1060,19 +1148,23 @@ DROP TABLE a, b;
 #              HASH_JOIN_ITERATOR.CC
 #
 CREATE TABLE t1 (col1 TEXT);
-INSERT INTO t1 VALUES (REPEAT('A', 50000)), (REPEAT('A', 50000));
+INSERT INTO t1 VALUES (REPEAT('A', 50000)), (REPEAT('B', 50000)), (REPEAT('C', 50000)),
+(REPEAT('D', 50000)), (REPEAT('E', 50000)), (REPEAT('F', 50000));
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
-EXPLAIN FORMAT=tree SELECT a.col1 FROM t1 AS a, t1 AS b;
+EXPLAIN FORMAT=tree SELECT a.col1 FROM t1 AS a, t1 AS b WHERE a.col1 = b.col1;
 EXPLAIN
--> Inner hash join (no condition)  (rows=4)
-    -> Table scan on b  (rows=2)
-    -> Hash
-        -> Table scan on a  (rows=2)
+-> Filter: (b.col1 = a.col1)  (rows=6)
+    -> Inner hash join (<hash>(b.col1)=<hash>(a.col1))  (rows=6)
+        -> Table scan on b  (rows=6)
+        -> Hash
+            -> Table scan on a  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `a`.`col1` AS `col1` from `test`.`t1` `a` join `test`.`t1` `b` where (`b`.`col1` = `a`.`col1`)
 SET join_buffer_size = 128;
-SELECT a.col1 FROM t1 AS a, t1 AS b;
+SELECT a.col1 FROM t1 AS a, t1 AS b WHERE a.col1 = b.col1;
 DROP TABLE t1;
 # Set up a case where we have very skewed data in the probe input, and we
 # degrade into an on-disk hash join. We want to trigger a code path where
@@ -1105,6 +1197,8 @@ EXPLAIN
             -> Hash
                 -> Table scan on t1  (rows=512)
 
+Warnings:
+Note	1003	/* select#1 */ select straight_join count(0) AS `COUNT(*)` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`col1` = `test`.`t1`.`col1`)
 SET join_buffer_size = 1024;
 SELECT STRAIGHT_JOIN COUNT(*) FROM t1 JOIN t2 ON t1.col1 = t2.col1;
 DROP TABLE t1, t2;
@@ -1148,6 +1242,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` = `test`.`t2`.`col1`)
 SELECT * FROM t1 JOIN t2 ON t1.col1 = t2.col1;
 col1	col1
 0.00	0
@@ -1177,6 +1273,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` = `test`.`t2`.`col1`)
 SELECT * FROM t1 JOIN t2 ON t1.col1 = t2.col1;
 col1	col1
 foo 	foo                                     
@@ -1285,7 +1383,7 @@ KEY (f2)
 Warnings:
 Warning	1681	Integer display width is deprecated and will be removed in a future release.
 Warning	1681	Integer display width is deprecated and will be removed in a future release.
-INSERT INTO t2 VALUES (1, 7), (2, 1), (4, 7);
+INSERT INTO t2 VALUES (1, 7), (2, 1), (4, 7), (5, 6), (8, 9), (10, 11);
 CREATE TABLE t4(f1 INT DEFAULT NULL);
 INSERT INTO t4 VALUES (2);
 ANALYZE TABLE t1, t2, t4;
@@ -1299,39 +1397,42 @@ WHERE ta4.f1 IN (SELECT /*+ QB_NAME(qb1) */ f1 FROM t4) AND
 ta3.f2 IN (SELECT /*+ QB_NAME(qb2) */ f2 FROM t2);
 EXPLAIN
 -> Aggregate: count(0)  (rows=1)
-    -> Inner hash join (no condition)  (rows=4.5)
+    -> Inner hash join (no condition)  (rows=7.2)
         -> Table scan on t1  (rows=1)
         -> Hash
-            -> Remove duplicate (ta3, ta4) rows using temporary table (weedout)  (rows=4.5)
-                -> Nested loop inner join  (rows=4.5)
-                    -> Nested loop inner join  (rows=4.5)
-                        -> Inner hash join (no condition)  (rows=3)
+            -> Remove duplicate (ta3, ta4) rows using temporary table (weedout)  (rows=7.2)
+                -> Nested loop inner join  (rows=7.2)
+                    -> Nested loop inner join  (rows=7.2)
+                        -> Inner hash join (no condition)  (rows=6)
                             -> Filter: (t4.f1 is not null)  (rows=1)
                                 -> Table scan on t4  (rows=1)
                             -> Hash
-                                -> Filter: (t2.f2 is not null)  (rows=3)
-                                    -> Covering index scan on t2 using f2  (rows=3)
-                        -> Covering index lookup on ta3 using f2 (f2=t2.f2)  (rows=1.5)
-                    -> Single-row covering index lookup on ta4 using PRIMARY (f1=t4.f1)  (rows=1)
+                                -> Filter: (t2.f2 is not null)  (rows=6)
+                                    -> Covering index scan on t2 using f2  (rows=6)
+                        -> Covering index lookup on ta3 using f2 (f2 = t2.f2)  (rows=1.2)
+                    -> Single-row covering index lookup on ta4 using PRIMARY (f1 = t4.f1)  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select /*+ JOIN_PREFIX(@`select#1` `t2`@`qb2`,`t4`@`qb1`,`ta3`,`ta4`) */ count(0) AS `COUNT(*)` from `test`.`t1` join `test`.`t2` `ta3` join `test`.`t2` `ta4` semi join (`test`.`t4`) semi join (`test`.`t2`) where ((`ta3`.`f2` = `test`.`t2`.`f2`) and (`ta4`.`f1` = `test`.`t4`.`f1`))
 SELECT /*+ JOIN_PREFIX(t2@qb2, t4@qb1, ta3, ta4) */
 COUNT(*) FROM t1 JOIN t2 AS ta3 JOIN t2 AS ta4
 WHERE ta4.f1 IN (SELECT /*+ QB_NAME(qb1) */ f1 FROM t4) AND
 ta3.f2 IN (SELECT /*+ QB_NAME(qb2) */ f2 FROM t2);
 COUNT(*)
-3
+6
 SELECT /*+ JOIN_PREFIX(t2@qb2, t4@qb1, ta3, ta4) */
 COUNT(*) FROM t1 JOIN t2 AS ta3 JOIN t2 AS ta4
 WHERE ta4.f1 IN (SELECT /*+ QB_NAME(qb1) */ f1 FROM t4) AND
 ta3.f2 IN (SELECT /*+ QB_NAME(qb2) */ f2 FROM t2);
 COUNT(*)
-3
+6
 DROP TABLE t1, t2, t4;
 #
 # Bug#30035890 SIG 11 IN HASHJOINITERATOR::READJOINEDROW AT
 #              SQL/HASH_JOIN_ITERATOR.CC
 #
 # Note that this test case needs ASAN to reproduce.
+# Note: Different plan with new hypergraph cost model.
 CREATE TABLE t1 (a INT);
 INSERT INTO t1 VALUES (7), (7);
 CREATE TABLE t2 (b INT, c DATETIME);
@@ -1424,14 +1525,15 @@ EXPLAIN
                 -> Hash
                     -> Nested loop inner join  (rows=1)
                         -> Table scan on alias2  (rows=1)
-                        -> Index lookup on alias3 using <auto_key0> (col_int_key=alias2.col_int_key, col_varchar_key=alias2.col_varchar_key)  (rows=2)
+                        -> Index lookup on alias3 using <auto_key0> (col_int_key = alias2.col_int_key, col_varchar_key = alias2.col_varchar_key)  (rows=2)
                             -> Materialize  (rows=1)
                                 -> Table scan on sq1_alias1  (rows=1)
-        -> Covering index lookup on alias1 using idx (col_varchar_key=sq2_alias1.col_varchar)  (rows=1.43)
+        -> Covering index lookup on alias1 using idx (col_varchar_key = sq2_alias1.col_varchar)  (rows=1.43)
 
 Warnings:
 Note	1276	Field or reference 'test.alias2.col_varchar' of SELECT #3 was resolved in SELECT #1
 Note	1276	Field or reference 'test.alias2.pk' of SELECT #3 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `alias1`.`col_varchar_key` AS `col_varchar_key`,`alias2`.`pk` AS `pk`,`alias2`.`col_int_key` AS `col_int_key`,`alias2`.`col_varchar` AS `col_varchar`,`alias2`.`col_varchar_key` AS `col_varchar_key`,`alias3`.`pk` AS `pk`,`alias3`.`col_int_key` AS `col_int_key`,`alias3`.`col_varchar` AS `col_varchar`,`alias3`.`col_varchar_key` AS `col_varchar_key` from `test`.`cc` `alias1` join `test`.`bb` `alias2` join (/* select#2 */ select distinct `sq1_alias1`.`pk` AS `pk`,`sq1_alias1`.`col_int_key` AS `col_int_key`,`sq1_alias1`.`col_varchar` AS `col_varchar`,`sq1_alias1`.`col_varchar_key` AS `col_varchar_key` from `test`.`bb` `sq1_alias1`) `alias3` semi join (`test`.`c` `sq2_alias1`) where ((`alias3`.`col_int_key` = `alias2`.`col_int_key`) and (`alias3`.`col_varchar_key` = `alias2`.`col_varchar_key`) and (`alias1`.`col_varchar_key` = `sq2_alias1`.`col_varchar`) and (`sq2_alias1`.`col_varchar_key` <> `alias2`.`col_varchar`) and (`sq2_alias1`.`col_int` > `alias2`.`pk`))
 # We only want to see that the query does not hit an assertion, so ignore
 # the results.
 SELECT *
@@ -1714,16 +1816,17 @@ EXPLAIN
                                     -> Filter: (sq2_alias1.col_varchar_key is not null)  (rows=20)
                                         -> Covering index scan on sq2_alias1 using col_varchar_key  (rows=20)
                                     -> Filter: (sq2_alias1.col_varchar_key <> alias1.col_varchar)  (rows=2.34)
-                                        -> Index lookup on alias1 using <auto_key0> (col_varchar_key=sq2_alias1.col_varchar_key)  (rows=2.6)
+                                        -> Index lookup on alias1 using <auto_key0> (col_varchar_key = sq2_alias1.col_varchar_key)  (rows=2.6)
                                             -> Materialize  (rows=26.7)
                                                 -> Limit: 100 row(s)  (rows=26.7)
                                                     -> Nested loop left join  (rows=26.7)
                                                         -> Table scan on sq1_alias2  (rows=20)
-                                                        -> Covering index lookup on sq1_alias1 using col_varchar_key (col_varchar_key=sq1_alias2.col_varchar_key)  (rows=1.33)
+                                                        -> Covering index lookup on sq1_alias1 using col_varchar_key (col_varchar_key = sq1_alias2.col_varchar_key)  (rows=1.33)
 
 Warnings:
 Note	1276	Field or reference 'alias1.col_varchar' of SELECT #3 was resolved in SELECT #1
 Warning	1292	Truncated incorrect DOUBLE value: 'pg'
+Note	1003	/* select#1 */ select `alias1`.`pk` AS `field1` from (/* select#2 */ select `sq1_alias2`.`col_date` AS `col_date`,`sq1_alias2`.`col_int` AS `col_int`,`sq1_alias2`.`col_int_key` AS `col_int_key`,`sq1_alias2`.`col_varchar_key` AS `col_varchar_key`,`sq1_alias2`.`col_datetime_key` AS `col_datetime_key`,`sq1_alias2`.`col_datetime` AS `col_datetime`,`sq1_alias2`.`pk` AS `pk`,`sq1_alias2`.`col_varchar` AS `col_varchar`,`sq1_alias2`.`col_time_key` AS `col_time_key`,`sq1_alias2`.`col_time` AS `col_time`,`sq1_alias2`.`col_date_key` AS `col_date_key` from `test`.`cc` `sq1_alias2` left join `test`.`cc` `sq1_alias1` on((`sq1_alias1`.`col_varchar_key` = `sq1_alias2`.`col_varchar_key`)) where true limit 100) `alias1` semi join (`test`.`cc` `sq2_alias1` join `test`.`c` `sq2_alias2`) where ((`alias1`.`col_varchar_key` = `sq2_alias1`.`col_varchar_key`) and (`sq2_alias1`.`col_varchar_key` <> `alias1`.`col_varchar`)) group by `field1` having (`field1` <> 0) order by `alias1`.`col_int_key` desc,`field1` limit 2,2
 SELECT
 alias1.pk AS field1
 FROM
@@ -1798,6 +1901,7 @@ ANALYZE TABLE b, cc;
 Table	Op	Msg_type	Msg_text
 test.b	analyze	status	OK
 test.cc	analyze	status	OK
+# Note: Different plan with new hypergraph cost model.
 EXPLAIN FORMAT=tree SELECT
 table1.col_varchar
 FROM
@@ -1833,8 +1937,8 @@ EXPLAIN
         -> Table scan on subquery1_t2  (rows=2)
         -> Hash
             -> Table scan on subquery1_t1  (rows=1)
-    -> Nested loop semijoin  (rows=2)
-        -> Covering index lookup on table2 using <auto_key0> (col_varchar=subquery1_t1.col_varchar)  (rows=2)
+    -> Nested loop semijoin (FirstMatch)  (rows=2)
+        -> Covering index lookup on table2 using <auto_key0> (col_varchar = subquery1_t1.col_varchar)  (rows=2)
             -> Materialize  (rows=2)
                 -> Table scan on <temporary>  (rows=2)
                     -> Temporary table with deduplication  (rows=2)
@@ -1842,6 +1946,8 @@ EXPLAIN
         -> Filter: (subquery1_t1.col_varchar = lower(subquery3_t1.pk))  (rows=1)
             -> Covering index scan on subquery3_t1 using PRIMARY  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `subquery1_t1`.`col_varchar` AS `col_varchar` from `test`.`b` `subquery1_t1` join `test`.`cc` `subquery1_t2` left join ((/* select#3 */ select `subquery2_t1`.`col_varchar` AS `col_varchar` from `test`.`cc` `subquery2_t1` group by `subquery2_t1`.`col_varchar`) `table2` semi join (`test`.`b` `subquery3_t1`)) on(((`table2`.`col_varchar` = `subquery1_t1`.`col_varchar`) and (`subquery1_t1`.`col_varchar` = lower(`subquery3_t1`.`pk`)))) where (`subquery1_t2`.`col_varchar` = `subquery1_t1`.`col_varchar`)
 SELECT
 table1.col_varchar
 FROM
@@ -1972,6 +2078,8 @@ EXPLAIN
                     -> Index range scan on t2 using idx_a over (0 < col2)  (rows=1)
                     -> Index range scan on t2 using idx_b over (0 < col3)  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select /*+ JOIN_ORDER(@`select#1` `t2`,`t1`) INDEX_MERGE(`t2`@`select#1`) */ `test`.`t1`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where ((`test`.`t1`.`col1` = `test`.`t2`.`col1`) and ((`test`.`t2`.`col2` > 0) or (`test`.`t2`.`col3` > 0))) limit 10
 SELECT /*+ JOIN_ORDER(t2, t1) INDEX_MERGE(t2) */ t1.col1
 FROM t1
 JOIN t2 ON t1.col1 = t2.col1
@@ -2009,6 +2117,8 @@ EXPLAIN
 -> Limit: 50 row(s)  (rows=1)
     -> Table scan on t2  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select /*+ JOIN_ORDER(@`select#1` `table1`,`t2`) */ '1' AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t2` limit 50
 SELECT /*+ JOIN_ORDER(table1, t2) */
 *
 FROM
@@ -2060,6 +2170,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`c` AS `c`,`test`.`t2`.`c` AS `c` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`c` = `test`.`t1`.`c`)
 SELECT * FROM t1 JOIN t2 ON t1.c = t2.c;
 c	c
 foo	foo 
@@ -2100,6 +2212,8 @@ EXPLAIN
             -> Filter: (t1.i > t2.i)  (rows=21.3)
                 -> Table scan on t2  (rows=64)
 
+Warnings:
+Note	1003	/* select#1 */ select /*+ JOIN_ORDER(@`select#1` `t1`,`t2`,`t3`) NO_BNL(`t2`@`select#1`) */ `test`.`t1`.`i` AS `i`,`test`.`t2`.`i` AS `i`,`test`.`t3`.`i` AS `i` from `test`.`t1` join `test`.`t2` join `test`.`t3` where ((`test`.`t3`.`i` = `test`.`t2`.`i`) and (`test`.`t1`.`i` > `test`.`t2`.`i`))
 SELECT /*+ NO_BNL(t2) JOIN_ORDER(t1, t2, t3) */ * FROM t1
 JOIN t2 ON t1.i > t2.i
 JOIN t3 ON t2.i = t3.i;
@@ -2164,10 +2278,11 @@ EXPLAIN
         -> Nested loop inner join  (rows=1)
             -> Filter: (t1.col1 <> t2.col1)  (rows=1)
                 -> Covering index scan on t1 using idx  (rows=1)
-            -> Covering index lookup on t1_2 using idx (col1=t1.col1)  (rows=1)
+            -> Covering index lookup on t1_2 using idx (col1 = t1.col1)  (rows=1)
 
 Warnings:
 Note	1276	Field or reference 'test.t2.col1' of SELECT #3 was resolved in SELECT #1
+Note	1003	/* select#1 */ select /*+ JOIN_ORDER(@`select#1` `const_table`,`t2`,`t1`,`t1_2`) */ 1 AS `1` from (values row(4),row(5)) `const_table` join `test`.`t2` anti join (`test`.`t1` join `test`.`t1` `t1_2`) on(((`t1_2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t1`.`col1` <> `test`.`t2`.`col1`))) where (`test`.`t2`.`col1` < 49)
 SELECT /*+ JOIN_ORDER(const_table, t2, t1, t1_2) */ 1 FROM t2
 RIGHT OUTER JOIN (VALUES ROW(4), ROW(5)) AS const_table ON TRUE
 WHERE NOT EXISTS (
@@ -2253,6 +2368,13 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.t1.pk' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select (/* select#2 */ select `test`.`t1`.`pk` from `test`.`t2` left join `test`.`t3` on((`test`.`t3`.`pk` = 9)) join `test`.`t3` `t4` where (`t4`.`pk` = 9)) AS `(
+SELECT t1.pk
+FROM t2
+LEFT JOIN t3 USING (pk)
+JOIN t3 AS t4 USING (pk)
+WHERE t2.pk = 9
+)` from `test`.`t1`
 SELECT (
 SELECT t1.pk
 FROM t2
@@ -2285,6 +2407,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t1  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` < `test`.`t2`.`col1`)
 DROP TABLE t1, t2;
 # Semijoin.
 CREATE TABLE t1 (i INTEGER);
@@ -2297,19 +2421,21 @@ test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1 WHERE (t1.i) IN (SELECT t2.i FROM t2);
 EXPLAIN
--> Hash semijoin (t2.i = t1.i)  (rows=2)
+-> Hash semijoin (FirstMatch) (t2.i = t1.i)  (rows=2)
     -> Table scan on t1  (rows=2)
     -> Hash
         -> Table scan on t2  (rows=2)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`i` AS `i` from `test`.`t1` semi join (`test`.`t2`) where (`test`.`t2`.`i` = `test`.`t1`.`i`)
 SELECT * FROM t1 WHERE (t1.i) IN (SELECT t2.i FROM t2);
 i
 1
 DROP TABLE t1, t2;
 CREATE TABLE t1 (col1 INTEGER, col2 INTEGER);
 CREATE TABLE t2 (col1 INTEGER, col2 INTEGER);
-INSERT INTO t1 VALUES (1, 1), (2, 2);
-INSERT INTO t2 VALUES (1, 1), (1, 2);
+INSERT INTO t1 VALUES (1, 1), (2, 2), (2, 2), (2, 2), (2, 2), (2, 2);
+INSERT INTO t2 VALUES (1, 1), (1, 2), (3, 3), (3, 3), (3, 3), (3, 3);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
@@ -2318,12 +2444,14 @@ EXPLAIN FORMAT=tree
 SELECT * FROM t1 WHERE (t1.col1) IN
 (SELECT t2.col1 FROM t2 WHERE t2.col2 < 3);
 EXPLAIN
--> Hash semijoin (t2.col1 = t1.col1)  (rows=1)
-    -> Table scan on t1  (rows=2)
+-> Hash semijoin (FirstMatch) (t2.col1 = t1.col1)  (rows=1)
+    -> Table scan on t1  (rows=6)
     -> Hash
         -> Filter: (t2.col2 < 3)  (rows=1)
-            -> Table scan on t2  (rows=2)
+            -> Table scan on t2  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t1`.`col2` AS `col2` from `test`.`t1` semi join (`test`.`t2`) where ((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t2`.`col2` < 3))
 DROP TABLE t1, t2;
 # Test a query where the optimizer will create a semijoin condition that
 # is not an equi-join condition. These kind of conditions must be
@@ -2339,13 +2467,14 @@ test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1 WHERE 1 IN (SELECT t1.col1 = t2.col1 FROM t2);
 EXPLAIN
--> Hash semijoin (no condition), extra conditions: (1 = (t1.col1 = t2.col1))  (rows=16)
+-> Hash semijoin (FirstMatch) (no condition), extra conditions: (1 = (t1.col1 = t2.col1))  (rows=16)
     -> Table scan on t1  (rows=4)
     -> Hash
         -> Table scan on t2  (rows=4)
 
 Warnings:
 Note	1276	Field or reference 'test.t1.col1' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1` from `test`.`t1` semi join (`test`.`t2`) where (1 = (`test`.`t1`.`col1` = `test`.`t2`.`col1`))
 SELECT * FROM t1 WHERE 1 IN (SELECT t1.col1 = t2.col1 FROM t2);
 col1
 3
@@ -2367,7 +2496,7 @@ SET optimizer_switch="materialization=off,duplicateweedout=off";
 EXPLAIN FORMAT=tree SELECT * FROM t1 LEFT JOIN t2 ON t1.a=t2.a
 WHERE (t1.a,t2.a) IN (SELECT a, a FROM t3);
 EXPLAIN
--> Hash semijoin (t3.a = t1.a)  (rows=1)
+-> Hash semijoin (FirstMatch) (t3.a = t1.a)  (rows=1)
     -> Inner hash join (t2.a = t1.a)  (rows=1)
         -> Table scan on t2  (rows=1)
         -> Hash
@@ -2375,6 +2504,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t3  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`a` AS `a`,`test`.`t2`.`a` AS `a` from `test`.`t1` join `test`.`t2` semi join (`test`.`t3`) where ((`test`.`t2`.`a` = `test`.`t1`.`a`) and (`test`.`t3`.`a` = `test`.`t1`.`a`))
 SELECT * FROM t1 LEFT JOIN t2 ON t1.a=t2.a
 WHERE (t1.a,t2.a) IN (SELECT a, a FROM t3);
 a	a
@@ -2416,11 +2547,13 @@ EXPLAIN FORMAT=tree SELECT SUM(t1.col1), SUM(t1.col2) FROM t1 WHERE t1.col1 IN
 (SELECT t2.col1 FROM t2);
 EXPLAIN
 -> Aggregate: sum(t1.col1), sum(t1.col2)  (rows=1)
-    -> Hash semijoin (t2.col1 = t1.col1)  (rows=104858)
+    -> Hash semijoin (FirstMatch) (t2.col1 = t1.col1)  (rows=104858)
         -> Table scan on t1  (rows=1024)
         -> Hash
             -> Table scan on t2  (rows=1024)
 
+Warnings:
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)`,sum(`test`.`t1`.`col2`) AS `SUM(t1.col2)` from `test`.`t1` semi join (`test`.`t2`) where (`test`.`t2`.`col1` = `test`.`t1`.`col1`)
 SELECT SUM(t1.col1), SUM(t1.col2) FROM t1 WHERE t1.col1 IN
 (SELECT t2.col1 FROM t2);
 SUM(t1.col1)	SUM(t1.col2)
@@ -2429,13 +2562,14 @@ EXPLAIN FORMAT=tree SELECT SUM(t1.col1), SUM(t1.col2) FROM t1 WHERE t1.col1 IN
 (SELECT t2.col1 FROM t2 WHERE t1.col2 <> t2.col2);
 EXPLAIN
 -> Aggregate: sum(t1.col1), sum(t1.col2)  (rows=1)
-    -> Hash semijoin (t2.col1 = t1.col1), extra conditions: (t1.col2 <> t2.col2)  (rows=94372)
+    -> Hash semijoin (FirstMatch) (t2.col1 = t1.col1), extra conditions: (t1.col2 <> t2.col2)  (rows=94372)
         -> Table scan on t1  (rows=1024)
         -> Hash
             -> Table scan on t2  (rows=1024)
 
 Warnings:
 Note	1276	Field or reference 'test.t1.col2' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)`,sum(`test`.`t1`.`col2`) AS `SUM(t1.col2)` from `test`.`t1` semi join (`test`.`t2`) where ((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t1`.`col2` <> `test`.`t2`.`col2`))
 SELECT SUM(t1.col1), SUM(t1.col2) FROM t1 WHERE t1.col1 IN
 (SELECT t2.col1 FROM t2 WHERE t1.col2 <> t2.col2);
 SUM(t1.col1)	SUM(t1.col2)
@@ -2476,11 +2610,13 @@ SET optimizer_switch="materialization=off";
 EXPLAIN FORMAT=tree SELECT COUNT(*) FROM probe WHERE col1 IN (SELECT col1 FROM build);
 EXPLAIN
 -> Aggregate: count(0)  (rows=1)
-    -> Hash semijoin (build.col1 = probe.col1)  (rows=19661)
+    -> Hash semijoin (FirstMatch) (build.col1 = probe.col1)  (rows=19661)
         -> Table scan on probe  (rows=256)
         -> Hash
             -> Table scan on build  (rows=768)
 
+Warnings:
+Note	1003	/* select#1 */ select count(0) AS `COUNT(*)` from `test`.`probe` semi join (`test`.`build`) where (`test`.`build`.`col1` = `test`.`probe`.`col1`)
 SELECT COUNT(*) FROM probe WHERE col1 IN (SELECT col1 FROM build);
 COUNT(*)
 256
@@ -2509,15 +2645,17 @@ ANALYZE TABLE build, probe;
 Table	Op	Msg_type	Msg_text
 test.build	analyze	status	OK
 test.probe	analyze	status	OK
-SET optimizer_switch = "materialization=off";
+SET optimizer_switch = "materialization=off,loosescan=off";
 SET join_buffer_size = 1024;
 EXPLAIN FORMAT=tree SELECT * FROM probe WHERE col1 IN (SELECT * FROM build);
 EXPLAIN
--> Hash semijoin (build.col1 = probe.col1)  (rows=13107)
+-> Hash semijoin (FirstMatch) (build.col1 = probe.col1)  (rows=13107)
     -> Table scan on probe  (rows=256)
     -> Hash
         -> Table scan on build  (rows=512)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`probe`.`col1` AS `col1` from `test`.`probe` semi join (`test`.`build`) where (`test`.`build`.`col1` = `test`.`probe`.`col1`)
 SELECT * FROM probe WHERE col1 IN (SELECT * FROM build);
 col1
 1
@@ -3069,6 +3207,8 @@ EXPLAIN
             -> Hash
                 -> Table scan on t1  (rows=128)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`col1` = `test`.`t2`.`col1`) limit 1000
 SELECT * FROM t1 JOIN t2 ON t1.col1 = t2.col1 LIMIT 1000;
 SET join_buffer_size = DEFAULT;
 DROP TABLE t1, t2;
@@ -3089,6 +3229,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t2  (rows=4)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`f1` AS `f1` from `test`.`t1` left join `test`.`t2` on((`test`.`t2`.`f1` = `test`.`t1`.`f1`)) where (`test`.`t2`.`f1` is null)
 SELECT * FROM t1 LEFT JOIN t2 USING (f1) WHERE t2.f1 IS NULL;
 f1
 DROP TABLE t1,t2;
@@ -3116,6 +3258,7 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.t1.bid' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `test`.`t1`.`aid` AS `aid`,`test`.`t1`.`bid` AS `bid` from `test`.`t1` anti join (`test`.`t2`) on(((`test`.`t2`.`bid` = `test`.`t1`.`bid`) and (`test`.`t2`.`aid` = `test`.`t1`.`aid`))) where true
 SELECT * FROM t1
 WHERE t1.aid NOT IN (SELECT aid FROM t2 WHERE bid = t1.bid);
 aid	bid
@@ -3140,6 +3283,7 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.t1.col1' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1` from `test`.`t1` anti join (`test`.`t2`) on((`test`.`t2`.`col1` = `test`.`t1`.`col1`)) where true
 SELECT * FROM t1
 WHERE 1 IN (SELECT 1 FROM t2 WHERE t1.col1 = t2.col1) IS FALSE;
 col1
@@ -3185,6 +3329,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t2  (rows=1024)
 
+Warnings:
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)`,sum(`test`.`t1`.`col2`) AS `SUM(t1.col2)` from `test`.`t1` anti join (`test`.`t2`) on((`test`.`t2`.`col1` = `test`.`t1`.`col1`)) where true
 SELECT SUM(t1.col1), SUM(t1.col2) FROM t1 WHERE t1.col1 NOT IN
 (SELECT t2.col1 FROM t2);
 SUM(t1.col1)	SUM(t1.col2)
@@ -3200,6 +3346,7 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.t1.col2' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)`,sum(`test`.`t1`.`col2`) AS `SUM(t1.col2)` from `test`.`t1` anti join (`test`.`t2`) on(((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t1`.`col2` < `test`.`t2`.`col2`))) where true
 SELECT SUM(t1.col1), SUM(t1.col2) FROM t1 WHERE t1.col1 NOT IN
 (SELECT t2.col1 FROM t2 WHERE t1.col2 < t2.col2);
 SUM(t1.col1)	SUM(t1.col2)
@@ -3242,6 +3389,8 @@ EXPLAIN
     -> Hash
         -> Table scan on build  (rows=766)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`probe`.`col1` AS `col1` from `test`.`probe` anti join (`test`.`build`) on((`test`.`build`.`col1` = `test`.`probe`.`col1`)) where true
 SELECT * FROM probe WHERE col1 NOT IN (SELECT col1 FROM build);
 col1
 254
@@ -3264,6 +3413,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t2  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` left join `test`.`t2` on((`test`.`t2`.`col1` = `test`.`t1`.`col1`)) where true
 SELECT * FROM t1 LEFT JOIN t2 ON t1.col1 = t2.col1;
 col1	col1
 1	1
@@ -3296,6 +3447,8 @@ EXPLAIN
                     -> Hash
                         -> Table scan on t3  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1`,`test`.`t3`.`col1` AS `col1` from `test`.`t1` left join (`test`.`t2` left join `test`.`t3` on((`test`.`t3`.`col1` = `test`.`t2`.`col1`))) on((`test`.`t2`.`col1` = `test`.`t1`.`col1`)) where true order by `test`.`t1`.`col1`,`test`.`t2`.`col1`,`test`.`t3`.`col1`
 SELECT t1.col1, t2.col1, t3.col1 FROM t1
 LEFT JOIN (
 t2 LEFT JOIN t3 ON t2.col1 = t3.col1)
@@ -3342,6 +3495,8 @@ EXPLAIN
                     -> Hash
                         -> Table scan on t4  (rows=4)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`i` AS `i`,`test`.`t2`.`i` AS `i`,`test`.`t3`.`i` AS `i`,`test`.`t4`.`i` AS `i` from `test`.`t1` left join (`test`.`t2` left join (`test`.`t3` left join `test`.`t4` on((`test`.`t4`.`i` = `test`.`t3`.`i`))) on(((`test`.`t2`.`i` = `test`.`t3`.`i`) and (`test`.`t3`.`i` = `test`.`t2`.`i`)))) on((`test`.`t2`.`i` = `test`.`t1`.`i`)) where true
 SELECT * FROM
 t1 LEFT JOIN
 ( t2 LEFT JOIN
@@ -3377,6 +3532,8 @@ EXPLAIN
             -> Hash
                 -> Table scan on t2  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1`,`test`.`t3`.`col1` AS `col1` from `test`.`t1` left join (`test`.`t2` join `test`.`t3`) on(((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t3`.`col1` = `test`.`t1`.`col1`))) where true
 DROP TABLE t1, t2, t3;
 # Set up a case where the join condition in a left join does not refer
 # to any of the tables (degenerate join predicate). It will be attached
@@ -3396,6 +3553,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t2  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` left join `test`.`t2` on((rand() < <cache>(-(1)))) where true
 SELECT * FROM t1 LEFT JOIN t2 ON RAND() < -1;
 col1	col1
 1	NULL
@@ -3445,6 +3604,8 @@ EXPLAIN
     -> Hash
         -> Zero rows (Impossible filter)  (rows=0)
 
+Warnings:
+Note	1003	/* select#1 */ select 'crash1' AS `t` from `test`.`t1` left join `test`.`t1` on(((`test`.`t1`.`f2` = `test`.`t1`.`f2`) and ('crash1' = 'crash2'))) where true
 SELECT
 tt.t
 FROM
@@ -3477,6 +3638,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t2  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` left join `test`.`t2` on(((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (rand() < rand()))) where true
 DROP TABLE t1, t2;
 # See that outer join with spill to disk works.
 CREATE TABLE t1 (col1 BIGINT NOT NULL, col2 BIGINT NOT NULL);
@@ -3516,6 +3679,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t2  (rows=1024)
 
+Warnings:
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)`,sum(`test`.`t1`.`col2`) AS `SUM(t1.col2)` from `test`.`t1` left join `test`.`t2` on((`test`.`t2`.`col1` = `test`.`t1`.`col1`)) where true
 SELECT SUM(t1.col1), SUM(t1.col2) FROM t1 LEFT JOIN t2 ON t1.col1 = t2.col1;
 SUM(t1.col1)	SUM(t1.col2)
 524800	525312
@@ -3528,6 +3693,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t2  (rows=1024)
 
+Warnings:
+Note	1003	/* select#1 */ select sum(`test`.`t1`.`col1`) AS `SUM(t1.col1)`,sum(`test`.`t1`.`col2`) AS `SUM(t1.col2)` from `test`.`t1` left join `test`.`t2` on(((`test`.`t2`.`col1` = `test`.`t1`.`col1`) and (`test`.`t1`.`col2` < `test`.`t2`.`col2`))) where true
 SELECT SUM(t1.col1), SUM(t1.col2) FROM t1
 LEFT JOIN t2 ON t1.col1 = t2.col1 AND t1.col2 < t2.col2;
 SUM(t1.col1)	SUM(t1.col2)
@@ -3556,6 +3723,8 @@ EXPLAIN
             -> Hash
                 -> Table scan on t3  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`i` AS `i`,`test`.`t2`.`i` AS `i`,`test`.`t3`.`i` AS `i` from `test`.`t1` left join (`test`.`t2` left join `test`.`t3` on((abs(`test`.`t2`.`i`) = `test`.`t3`.`i`))) on((`test`.`t2`.`i` = `test`.`t1`.`i`)) where true
 DROP TABLE t1, t2, t3;
 # See that we do not attach conditions that are always 'true' to the hash
 # join iterator.
@@ -3572,6 +3741,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t2  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`i` AS `i`,`test`.`t2`.`i` AS `i` from `test`.`t1` left join `test`.`t2` on(true) where true
 DROP TABLE t1, t2;
 # Set up a query where the join condition is an equi-join condition,
 # but it refers to only one side of the hash join (degenerate join
@@ -3597,6 +3768,8 @@ EXPLAIN
                 -> Hash
                     -> Table scan on t2  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`i` AS `i`,`test`.`t2`.`i` AS `i`,`test`.`t3`.`i` AS `i` from `test`.`t1` left join (`test`.`t2` join `test`.`t3`) on(((`test`.`t3`.`i` = `test`.`t2`.`i`))) where true
 DROP TABLE t1, t2, t3;
 # Execute a query that causes the hash join to do everything in memory
 # with multiple refills of the hash table. This can be triggered when the
@@ -3625,6 +3798,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t2  (rows=128)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`col1` AS `col1`,`test`.`t2`.`col1` AS `col1` from `test`.`t1` left join `test`.`t2` on((`test`.`t1`.`col1` = `test`.`t2`.`col1`)) where true limit 1000
 SELECT * FROM t1 LEFT JOIN t2 ON t1.col1 = t2.col1 LIMIT 1000;
 SET join_buffer_size = DEFAULT;
 DROP TABLE t1, t2;
@@ -3642,7 +3817,7 @@ SELECT * FROM t1 WHERE alias1.pk NOT IN ( 20 ) );
 EXPLAIN
 -> Nested loop left join  (rows=400)
     -> Covering index scan on alias1 using PRIMARY  (rows=20)
-    -> Hash antijoin (no condition)  (rows=20)
+    -> Hash antijoin (FirstMatch)  (rows=20)
         -> Covering index scan on alias2 using PRIMARY  (rows=20)
         -> Hash
             -> Limit: 1 row(s)  (rows=1)
@@ -3651,6 +3826,7 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.alias1.pk' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `alias1`.`pk` AS `pk`,`alias2`.`pk` AS `pk` from `test`.`t1` `alias1` left join (`test`.`t1` `alias2` anti join (`test`.`t1`) on(((`alias1`.`pk` <> 20)))) on(true) where true
 SELECT * FROM t1 AS alias1 LEFT JOIN t1 AS alias2 ON NOT EXISTS (
 SELECT * FROM t1 WHERE alias1.pk NOT IN ( 20 ) );
 pk	pk
@@ -3708,7 +3884,7 @@ EXPLAIN
 -> Nested loop left join  (rows=4)
     -> Table scan on alias1  (rows=2)
     -> Filter: (alias2.f1 = alias1.f1)  (rows=2)
-        -> Hash antijoin (no condition)  (rows=2)
+        -> Hash antijoin (FirstMatch)  (rows=2)
             -> Table scan on alias2  (rows=2)
             -> Hash
                 -> Limit: 1 row(s)  (rows=1)
@@ -3717,6 +3893,7 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.alias1.f1' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `alias1`.`f1` AS `f1`,`alias2`.`f1` AS `f1` from `test`.`t1` `alias1` left join (`test`.`t1` `alias2` anti join (`test`.`t1` `alias3`) on(((`alias1`.`f1` <= 1)))) on(((`alias2`.`f1` = `alias1`.`f1`) and true)) where true
 SELECT * FROM t1 AS alias1 LEFT JOIN t1 AS alias2 ON alias2.f1 = alias1.f1
 AND NOT EXISTS ( SELECT * FROM t1 AS alias3 WHERE alias1.f1 <= 1 );
 f1	f1
@@ -3750,8 +3927,10 @@ EXPLAIN
     -> Batched key access inner join
         -> Batch input rows
             -> Table scan on table1  (rows=1)
-        -> Multi-range index lookup on table2 using idx_N_col_int_key (col_int_key=table3.pk)  (rows=1)
+        -> Multi-range index lookup on table2 using idx_N_col_int_key (col_int_key = table3.pk)  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `table3`.`pk` AS `pk`,`table3`.`col_datetime` AS `col_datetime`,`table1`.`pk` AS `pk`,`table1`.`col_datetime` AS `col_datetime`,`table2`.`col_int_key` AS `col_int_key`,`table2`.`col_datetime` AS `col_datetime` from `test`.`t1` `table3` left join (`test`.`t1` `table1` join `test`.`t2` `table2`) on((`table2`.`col_int_key` = `table3`.`pk`)) where true
 SELECT * FROM
 t1 AS table3 LEFT JOIN (t1 AS table1, t2 AS table2) ON table2.col_int_key=table3.pk;
 pk	col_datetime	pk	col_datetime	col_int_key	col_datetime
@@ -3797,11 +3976,12 @@ EXPLAIN
                         -> Hash
                             -> Covering index scan on t1 using i1  (rows=4)
         -> Filter: (inner_t2.f1 = inner_t1.f1)  (rows=1)
-            -> Multi-range index lookup on inner_t2 using i1 (pk=inner_t1.pk)  (rows=1)
+            -> Multi-range index lookup on inner_t2 using i1 (pk = inner_t1.pk)  (rows=1)
 
 Warnings:
 Note	1276	Field or reference 'table2.pk' of SELECT #3 was resolved in SELECT #1
 Note	1276	Field or reference 'test.table1.f1' of SELECT #3 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `table1`.`pk` AS `pk`,`table1`.`f1` AS `f1`,`inner_t3`.`pk` AS `pk`,`inner_t3`.`f1` AS `f1` from `test`.`t1` `table1` left join (`test`.`t1` `inner_t1` join `test`.`t1` `inner_t2` join `test`.`t1` `inner_t3` anti join (`test`.`t1`) on((((`inner_t3`.`pk` >= 1) or (`table1`.`f1` = 'G'))))) on(((`inner_t2`.`pk` = `inner_t1`.`pk`) and (`inner_t2`.`f1` = `inner_t1`.`f1`))) where true
 SELECT *
 FROM t1 AS table1
 LEFT JOIN (
@@ -3833,6 +4013,8 @@ EXPLAIN FORMAT=tree SELECT * FROM t1 LEFT JOIN t2 ON 1=2;
 EXPLAIN
 -> Table scan on t1  (rows=5)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`f1` AS `f1`,`test`.`t2`.`f1` AS `f1` from `test`.`t1` left join `test`.`t2` on(false) where true
 EXPLAIN FORMAT=tree SELECT * FROM t1 LEFT JOIN t2 ON t2.f1 > 3;
 EXPLAIN
 -> Left hash join (no condition)  (rows=25)
@@ -3841,6 +4023,8 @@ EXPLAIN
         -> Filter: (t2.f1 > 3)  (rows=5)
             -> Table scan on t2  (rows=5)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`f1` AS `f1`,`test`.`t2`.`f1` AS `f1` from `test`.`t1` left join `test`.`t2` on((`test`.`t2`.`f1` > 3)) where true
 EXPLAIN FORMAT=tree SELECT * FROM t1 LEFT JOIN t2 ON t1.f1 > 3;
 EXPLAIN
 -> Left hash join (no condition), extra conditions: (t1.f1 > 3)  (rows=25)
@@ -3848,6 +4032,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t2  (rows=5)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`f1` AS `f1`,`test`.`t2`.`f1` AS `f1` from `test`.`t1` left join `test`.`t2` on((`test`.`t1`.`f1` > 3)) where true
 DROP TABLE t1, t2;
 #
 # Bug #30664671: HASH JOINS : CRASH WITH COMPARING DIFFERENT CHARSET
@@ -3856,29 +4042,103 @@ DROP TABLE t1, t2;
 CREATE TABLE t1 (
 a LONGTEXT COLLATE utf32_sinhala_ci
 );
-INSERT INTO t1 (a) VALUES ('abc');
+INSERT INTO t1 (a) VALUES ('abc'), ('abc'), ('abc'), ('abc'), ('abc'), ('abc');
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT 1 FROM t1 JOIN t1 AS t2 ON t1.a=t2.a;
 EXPLAIN
--> Filter: (t2.a = t1.a)  (rows=1)
-    -> Inner hash join (<hash>(t2.a)=<hash>(t1.a))  (rows=1)
-        -> Table scan on t2  (rows=1)
+-> Filter: (t2.a = t1.a)  (rows=6)
+    -> Inner hash join (<hash>(t2.a)=<hash>(t1.a))  (rows=6)
+        -> Table scan on t2  (rows=6)
         -> Hash
-            -> Table scan on t1  (rows=1)
+            -> Table scan on t1  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select 1 AS `1` from `test`.`t1` join `test`.`t1` `t2` where (`t2`.`a` = `test`.`t1`.`a`)
 SELECT 1 FROM t1 JOIN t1 AS t2 ON t1.a=t2.a;
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
 1
 1
 EXPLAIN FORMAT=tree SELECT 1 FROM t1 LEFT JOIN t1 AS t2 ON t1.a=t2.a;
 EXPLAIN
--> Left hash join (<hash>(t2.a)=<hash>(t1.a)), extra conditions: (t2.a = t1.a)  (rows=1)
-    -> Table scan on t1  (rows=1)
+-> Left hash join (<hash>(t2.a)=<hash>(t1.a)), extra conditions: (t2.a = t1.a)  (rows=36)
+    -> Table scan on t1  (rows=6)
     -> Hash
-        -> Table scan on t2  (rows=1)
+        -> Table scan on t2  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select 1 AS `1` from `test`.`t1` left join `test`.`t1` `t2` on((`t2`.`a` = `test`.`t1`.`a`)) where true
 SELECT 1 FROM t1 LEFT JOIN t1 AS t2 ON t1.a=t2.a;
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
 1
 1
 DROP TABLE t1;
@@ -3928,6 +4188,8 @@ EXPLAIN
                                 -> Hash
                                     -> Covering index scan on c1_1 using idx  (rows=2)
 
+Warnings:
+Note	1003	/* select#1 */ select 1 AS `1` from `test`.`t2` left join `test`.`t1` on((`test`.`t1`.`str_col` = `test`.`t2`.`str_col`)) where <in_optimizer>((`test`.`t1`.`str_col`,`test`.`t1`.`str_col`),<exists>(/* select#2 */ select `c1_1`.`str_col`,min(`c1_2`.`str_col`) from `test`.`t2` `c1_1` join `test`.`t2` `c1_2` straight_join `test`.`t3` where (`test`.`t3`.`i` = `c1_2`.`i`) having (<if>(outer_field_is_not_null, ((<cache>(`test`.`t1`.`str_col`) = `c1_1`.`str_col`) or (`c1_1`.`str_col` is null)), true) and <if>(outer_field_is_not_null, ((<cache>(`test`.`t1`.`str_col`) = min(`c1_2`.`str_col`)) or (min(`c1_2`.`str_col`) is null)), true) and <if>(outer_field_is_not_null, <is_not_null_test>(`c1_1`.`str_col`), true) and <if>(outer_field_is_not_null, <is_not_null_test>(min(`c1_2`.`str_col`)), true))) is false)
 SELECT 1 FROM t1 RIGHT JOIN t2 ON t2.str_col = t1.str_col
 WHERE (t1.str_col, t1.str_col) NOT IN (
 SELECT c1_1.str_col, MIN(c1_2.str_col)
@@ -3967,6 +4229,8 @@ EXPLAIN
                             -> Hash
                                 -> Table scan on a  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t`.`c` AS `c` from `test`.`t` left join (`test`.`t` `d` left join (`test`.`t` `c` left join (`test`.`t` `b` left join `test`.`t` `a` on(true)) on(true)) on(true)) on((`test`.`t`.`c` = 1)) where true
 DROP TABLE t;
 #
 # Bug#30741679 ASSERTION `FALSE' IN EXTRACT_VALUE_FOR_HASH_JOIN
@@ -3977,45 +4241,61 @@ CREATE TABLE t1 (
 a INTEGER,
 b INTEGER
 );
-INSERT INTO t1 VALUES (1, 1);
+CREATE TABLE t2 (
+a INTEGER,
+b INTEGER
+);
+INSERT INTO t1 VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6);
+INSERT INTO t2 VALUES (1, 1);
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 EXPLAIN FORMAT=tree SELECT * FROM t1 as table1
-WHERE (SELECT a, b FROM t1 WHERE table1.a <> 6) IN (SELECT a, b FROM t1);
+WHERE (SELECT a, b FROM t2 WHERE table1.a <> 6) IN (SELECT a, b FROM t1);
 EXPLAIN
--> Hash semijoin (no condition), extra conditions: ((select #2) = (t1.a,t1.b))  (rows=1)
-    -> Table scan on table1  (rows=1)
+-> Hash semijoin (FirstMatch) (no condition), extra conditions: ((select #2) = (t1.a,t1.b))  (rows=36)
+    -> Table scan on table1  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=1)
+        -> Table scan on t1  (rows=6)
     -> Select #2 (subquery in extra conditions; dependent)
         -> Filter: (table1.a <> 6)  (rows=1)
-            -> Table scan on t1  (rows=1)
+            -> Table scan on t2  (rows=1)
 
 Warnings:
 Note	1276	Field or reference 'test.table1.a' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `table1`.`a` AS `a`,`table1`.`b` AS `b` from `test`.`t1` `table1` semi join (`test`.`t1`) where ((/* select#2 */ select `test`.`t2`.`a`,`test`.`t2`.`b` from `test`.`t2` where (`table1`.`a` <> 6)) = (`test`.`t1`.`a`,`test`.`t1`.`b`))
 SELECT * FROM t1 as table1
-WHERE (SELECT a, b FROM t1 WHERE table1.a <> 6) IN (SELECT a, b FROM t1);
+WHERE (SELECT a, b FROM t2 WHERE table1.a <> 6) IN (SELECT a, b FROM t1);
 a	b
 1	1
+2	2
+3	3
+4	4
+5	5
 EXPLAIN FORMAT=tree SELECT * FROM t1 as table1
-WHERE (SELECT a FROM t1 WHERE table1.a <> 6) IN (SELECT a FROM t1);
+WHERE (SELECT a FROM t2 WHERE table1.a <> 6) IN (SELECT a FROM t1);
 EXPLAIN
--> Hash semijoin ((select #2) = (t1.a))  (rows=1)
-    -> Table scan on table1  (rows=1)
+-> Hash semijoin (FirstMatch) ((select #2) = (t1.a))  (rows=36)
+    -> Table scan on table1  (rows=6)
     -> Hash
-        -> Table scan on t1  (rows=1)
+        -> Table scan on t1  (rows=6)
     -> Select #2 (subquery in condition; dependent)
         -> Filter: (table1.a <> 6)  (rows=1)
-            -> Table scan on t1  (rows=1)
+            -> Table scan on t2  (rows=1)
 
 Warnings:
 Note	1276	Field or reference 'test.table1.a' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `table1`.`a` AS `a`,`table1`.`b` AS `b` from `test`.`t1` `table1` semi join (`test`.`t1`) where ((/* select#2 */ select `test`.`t2`.`a` from `test`.`t2` where (`table1`.`a` <> 6)) = (`test`.`t1`.`a`))
 SELECT * FROM t1 as table1
-WHERE (SELECT a FROM t1 WHERE table1.a <> 6) IN (SELECT a FROM t1);
+WHERE (SELECT a FROM t2 WHERE table1.a <> 6) IN (SELECT a FROM t1);
 a	b
 1	1
+2	2
+3	3
+4	4
+5	5
 DROP TABLE t1;
+DROP TABLE t2;
 #
 # Bug#30792727 ERRORS WHEN BUILDING HASH TABLE FOR HASH JOIN NOT
 #              PROPAGATED
@@ -4033,6 +4313,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t1  (rows=2)
 
+Warnings:
+Note	1003	/* select#1 */ select `t1`.`i` AS `i`,`t2`.`i` AS `i` from `test`.`t` `t1` join `test`.`t` `t2` where (json_extract(`t1`.`i`,`t1`.`i`) = `t2`.`i`)
 SELECT * FROM t t1, t t2 WHERE JSON_EXTRACT(t1.i, t1.i) = t2.i;
 ERROR 22032: Invalid data type for JSON data in argument 1 to function json_extract; a JSON string or JSON type is required.
 SHOW ERRORS;
@@ -4070,7 +4352,7 @@ test.t1	analyze	status	OK
 EXPLAIN ANALYZE SELECT t1.a FROM t1 LEFT JOIN t1 AS t2 ON TRUE WHERE t2.a IS NULL;
 EXPLAIN
 -> Filter: (t2.a is null)  (rows=1) (actual rows=0 loops=1)
-    -> Hash antijoin (no condition)  (rows=1) (actual rows=0 loops=1)
+    -> Hash antijoin (FirstMatch)  (rows=1) (actual rows=0 loops=1)
         -> Table scan on t1  (rows=5) (actual rows=1 loops=1)
         -> Hash
             -> Limit: 1 row(s)  (rows=1) (actual rows=1 loops=1)
@@ -4096,6 +4378,8 @@ EXPLAIN
         -> Filter: (c.a = b.a)  (rows=4)
             -> Table scan on c  (rows=4)
 
+Warnings:
+Note	1003	/* select#1 */ select `a`.`a` AS `a`,`b`.`a` AS `a`,`c`.`a` AS `a` from `test`.`t1` `a` left join `test`.`t1` `b` on(false) left join `test`.`t1` `c` on((`c`.`a` = `b`.`a`)) where true
 SELECT *
 FROM t1 AS a
 LEFT JOIN t1 AS b ON FALSE
@@ -4194,19 +4478,22 @@ b TEXT CHARACTER SET utf32 COLLATE utf32_german2_ci
 Warnings:
 Warning	1287	'ucs2' is deprecated and will be removed in a future release. Please use utf8mb4 instead
 Warning	4079	'ucs2_sinhala_ci' is a collation of the deprecated character set ucs2. Please consider using utf8mb4 with an appropriate collation instead.
-INSERT INTO t(a, b) VALUES('h','k'), ('w','e');
+INSERT INTO t(a, b) VALUES('h','k'), ('w','e'), ('a','b'), ('c','d'), ('e','f'), ('x','y');
 ANALYZE TABLE t;
 Table	Op	Msg_type	Msg_text
 test.t	analyze	status	OK
 EXPLAIN FORMAT=TREE SELECT 1 FROM t AS a INNER JOIN t AS b ON a.a=b.b;
 EXPLAIN
--> Filter: (a.a = b.b)  (rows=2)
-    -> Inner hash join (<hash>(a.a)=<hash>(b.b))  (rows=2)
-        -> Table scan on b  (rows=2)
+-> Filter: (a.a = b.b)  (rows=6)
+    -> Inner hash join (<hash>(a.a)=<hash>(b.b))  (rows=6)
+        -> Table scan on b  (rows=6)
         -> Hash
-            -> Table scan on a  (rows=2)
+            -> Table scan on a  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select 1 AS `1` from `test`.`t` `a` join `test`.`t` `b` where (`a`.`a` = `b`.`b`)
 SELECT 1 FROM t AS a INNER JOIN t AS b ON a.a=b.b;
+1
 1
 DROP TABLE t;
 # Bug#33204161: Strings with ASCII charset and UCS2 don't match in join
@@ -4228,6 +4515,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t1  (rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`wstr_name` AS `wstr_name`,`test`.`t2`.`str_name` AS `str_name` from `test`.`t1` join `test`.`t2` where (`test`.`t1`.`wstr_name` = `test`.`t2`.`str_name`)
 SELECT wstr_name, str_name
 FROM t1 INNER JOIN t2 ON t1.wstr_name = t2.str_name;
 wstr_name	str_name
@@ -4279,8 +4568,15 @@ DROP TABLE t;
 CREATE TABLE t1 (f1 INTEGER);
 CREATE TABLE t2 (f1 INTEGER);
 CREATE VIEW vmerge AS SELECT 1 AS f1, f1 AS b_f1 FROM t2;
-INSERT INTO t1 VALUES (1),(2),(3),(4);
-INSERT INTO t2 VALUES (1),(2);
+INSERT INTO t1 VALUES (1),(2),(3),(4),(5);
+INSERT INTO t1 SELECT * FROM t1;
+INSERT INTO t1 SELECT * FROM t1;
+INSERT INTO t1 SELECT * FROM t1;
+INSERT INTO t2 SELECT * FROM t1;
+ANALYZE TABLE t1, t2;
+Table	Op	Msg_type	Msg_text
+test.t1	analyze	status	OK
+test.t2	analyze	status	OK
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
@@ -4292,6 +4588,8 @@ EXPLAIN
     -> Hash
         -> Table scan on t2  (...)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`f1` AS `f1`,1 AS `f1`,`test`.`t2`.`f1` AS `b_f1` from `test`.`t1` left join (`test`.`t2`) on((`test`.`t1`.`f1` = 1)) where true
 DROP TABLE t1,t2;
 DROP VIEW vmerge;
 # Bug#34352156: Hypergraph: Assert PassesConflictRules() failed in
@@ -4307,35 +4605,44 @@ DROP TABLE t1;
 # Bug#34837464: Incorrect Left Outer Join Execution
 #
 CREATE TABLE t1(varchar_col VARCHAR(10), decimal_col DECIMAL(10, 0));
-INSERT INTO t1 VALUES ('', 0), ('', 0), ('', 0), ('', 0);
+INSERT INTO t1 VALUES ('', 0), ('', 0), ('', 0), ('', 0), ('', 0), ('', 0);
 CREATE TABLE t2(id INT, varchar_col VARCHAR(10), decimal_col DECIMAL(10, 0));
-INSERT INTO t2 VALUES (1, NULL, NULL), (2, NULL, NULL), (3, NULL, NULL);
+INSERT INTO t2 VALUES (1, NULL, NULL), (2, NULL, NULL), (3, NULL, NULL),
+(4, NULL, NULL), (5, NULL, NULL), (6, NULL, NULL);
 ANALYZE TABLE t1, t2;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 test.t2	analyze	status	OK
 EXPLAIN FORMAT=TREE SELECT id FROM t1 LEFT JOIN t2 USING (varchar_col);
 EXPLAIN
--> Left hash join (t2.varchar_col = t1.varchar_col)  (rows=12)
-    -> Table scan on t1  (rows=4)
+-> Left hash join (t2.varchar_col = t1.varchar_col)  (rows=36)
+    -> Table scan on t1  (rows=6)
     -> Hash
-        -> Table scan on t2  (rows=3)
+        -> Table scan on t2  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t2`.`id` AS `id` from `test`.`t1` left join `test`.`t2` on((`test`.`t2`.`varchar_col` = `test`.`t1`.`varchar_col`)) where true
 SELECT id FROM t1 LEFT JOIN t2 USING (varchar_col);
 id
 NULL
 NULL
 NULL
 NULL
+NULL
+NULL
 EXPLAIN FORMAT=TREE SELECT id FROM t1 LEFT JOIN t2 USING (decimal_col);
 EXPLAIN
--> Left hash join (t2.decimal_col = t1.decimal_col)  (rows=12)
-    -> Table scan on t1  (rows=4)
+-> Left hash join (t2.decimal_col = t1.decimal_col)  (rows=36)
+    -> Table scan on t1  (rows=6)
     -> Hash
-        -> Table scan on t2  (rows=3)
+        -> Table scan on t2  (rows=6)
 
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t2`.`id` AS `id` from `test`.`t1` left join `test`.`t2` on((`test`.`t2`.`decimal_col` = `test`.`t1`.`decimal_col`)) where true
 SELECT id FROM t1 LEFT JOIN t2 USING (decimal_col);
 id
+NULL
+NULL
 NULL
 NULL
 NULL
@@ -4359,6 +4666,8 @@ EXPLAIN
         -> Hash
             -> Table scan on t1  (rows=7)
 
+Warnings:
+Note	1003	/* select#1 */ select hex(`t1`.`b`) AS `HEX(t1.b)`,hex(`t2`.`b`) AS `HEX(t2.b)` from `test`.`t` `t1` join `test`.`t` `t2` where (`t2`.`b` = `t1`.`b`)
 SELECT HEX(t1.b), HEX(t2.b) FROM t AS t1, t AS t2 WHERE t1.b = t2.b;
 HEX(t1.b)	HEX(t2.b)
 04B9	04B9
@@ -4376,27 +4685,33 @@ CREATE TABLE t1 (
 a INT NOT NULL,
 b INT NOT NULL
 );
-INSERT INTO t1 VALUES (1,1),(1,2),(2,1),(2,2);
+INSERT INTO t1 VALUES (1,1),(1,2),(2,1);
+INSERT INTO t1 SELECT * FROM t1;
+INSERT INTO t1 SELECT * FROM t1;
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
+# Plan change with new hypergraph cost model.
 EXPLAIN ANALYZE FORMAT=tree SELECT * FROM t1 x1 LEFT JOIN t1 x2 ON x1.a=x2.a
 WHERE x1.b < 0;
 EXPLAIN
--> Left hash join (x2.a = x1.a)  (...) (actual rows=0 loops=1)
-    -> Filter: (x1.b < 0)  (...) (actual rows=0 loops=1)
-        -> Table scan on x1  (...) (actual rows=4 loops=1)
+-> Left hash join (x2.a = x1.a)  (rows=48) (actual rows=0 loops=1)
+    -> Filter: (x1.b < 0)  (rows=4) (actual rows=0 loops=1)
+        -> Table scan on x1  (rows=12) (actual rows=12 loops=1)
     -> Hash
-        -> Table scan on x2  (...) (never executed)
+        -> Table scan on x2  (rows=12) (never executed)
 
+# Plan change with new hypergraph cost model.
 EXPLAIN ANALYZE FORMAT=tree SELECT * FROM t1 x1 WHERE x1.a < 0 AND x1.a NOT IN
 (SELECT a FROM t1 x2 WHERE x2.b = x1.b);
 EXPLAIN
--> Hash antijoin (x2.b = x1.b), (x2.a = x1.a)  (...) (actual rows=0 loops=1)
-    -> Filter: (x1.a < 0)  (...) (actual rows=0 loops=1)
-        -> Table scan on x1  (...) (actual rows=4 loops=1)
-    -> Hash
-        -> Table scan on x2  (...) (never executed)
+-> Nested loop antijoin  (rows=48) (actual rows=0 loops=1)
+    -> Filter: (x1.a < 0)  (rows=4) (actual rows=0 loops=1)
+        -> Table scan on x1  (rows=12) (actual rows=12 loops=1)
+    -> Single-row index lookup on <subquery2> using <auto_distinct_key> (a = x1.a, b = x1.b)  (rows=1) (never executed)
+        -> Materialize with deduplication  (rows=12) (never executed)
+            -> Filter: ((x2.a is not null) and (x2.b is not null))  (rows=12) (never executed)
+                -> Table scan on x2  (rows=12) (never executed)
 
 Warnings:
 Note	1276	Field or reference 'test.x1.b' of SELECT #2 was resolved in SELECT #1
@@ -4407,18 +4722,23 @@ DROP TABLE t1;
 #
 CREATE TABLE t1(i1 int primary key, i2 int, c varchar(10));
 INSERT INTO t1 VALUES (1,1,'a'), (2,2,'a'), (3,3,'a'), (4,4,'a'), (5,5,'a');
+INSERT INTO t1 SELECT 5 + t.i1, 5 + t.i2, t.c FROM t1 AS t;
+INSERT INTO t1 SELECT 10 + t.i1, 10 + t.i2, t.c FROM t1 AS t;
+INSERT INTO t1 SELECT 20 + t.i1, 20 + t.i2, t.c FROM t1 AS t;
 ANALYZE TABLE t1;
 Table	Op	Msg_type	Msg_text
 test.t1	analyze	status	OK
 EXPLAIN FORMAT=TREE SELECT * FROM t1 x1 LEFT JOIN t1 x2 ON x1.i2=x2.i2
 WHERE x1.c <= CHAR(0xd83f);
 EXPLAIN
--> Left hash join (x2.i2 = x1.i2)  (...)
-    -> Filter: (x1.c <= <cache>(char(0xd83f)))  (...)
-        -> Table scan on x1  (...)
+-> Left hash join (x2.i2 = x1.i2)  (rows=533)
+    -> Filter: (x1.c <= <cache>(char(0xd83f)))  (rows=13.3)
+        -> Table scan on x1  (rows=40)
     -> Hash
-        -> Table scan on x2  (...)
+        -> Table scan on x2  (rows=40)
 
+Warnings:
+Note	1003	/* select#1 */ select `x1`.`i1` AS `i1`,`x1`.`i2` AS `i2`,`x1`.`c` AS `c`,`x2`.`i1` AS `i1`,`x2`.`i2` AS `i2`,`x2`.`c` AS `c` from `test`.`t1` `x1` left join `test`.`t1` `x2` on((`x2`.`i2` = `x1`.`i2`)) where (`x1`.`c` <= <cache>(char(0xd83f)))
 SELECT * FROM t1 x1 LEFT JOIN t1 x2 ON x1.i2=x2.i2
 WHERE x1.c <= CHAR(0xd83f);
 ERROR HY000: Cannot convert string '\xD8?' from binary to utf8mb4
@@ -4545,6 +4865,45 @@ id	j	i
 9	9223372036854775807	9223372036854775807
 DROP TABLE t1, t2, t3;
 #
+# Bug#37057380: Wrong results with sorting or hash join reading from
+#               single-record index lookups
+#
+CREATE TABLE t1(a INT);
+INSERT INTO t1 VALUES (1), (2), (3), (4);
+CREATE TABLE t2(a INT);
+INSERT INTO t2 VALUES (1), (2), (3), (4);
+CREATE TABLE t3 (a INT, b INT);
+INSERT INTO t3 VALUES (1, 1), (2, 2), (3, 3), (4, 1);
+CREATE TABLE t4 (id INT PRIMARY KEY, a INT);
+INSERT INTO t4 VALUES (1, 1), (2, 2), (3, 3), (4, 4);
+ANALYZE TABLE t1, t2, t3, t4;
+Table	Op	Msg_type	Msg_text
+test.t1	analyze	status	OK
+test.t2	analyze	status	OK
+test.t3	analyze	status	OK
+test.t4	analyze	status	OK
+SELECT t1.a AS t1a, dt.* FROM t1,
+LATERAL (
+SELECT dt1.*, t2.a AS t2a FROM
+(SELECT * FROM t3 JOIN t4 ON t3.b = t4.id AND t3.a = t4.a)
+AS dt1(t3a, t3b, id, t4a)
+JOIN t2 ON t2.a = t3a AND t1.a <> 100 LIMIT 100
+) AS dt;
+t1a	t3a	t3b	id	t4a	t2a
+1	1	1	1	1	1
+1	2	2	2	2	2
+1	3	3	3	3	3
+2	1	1	1	1	1
+2	2	2	2	2	2
+2	3	3	3	3	3
+3	1	1	1	1	1
+3	2	2	2	2	2
+3	3	3	3	3	3
+4	1	1	1	1	1
+4	2	2	2	2	2
+4	3	3	3	3	3
+DROP TABLE t1, t2, t3, t4;
+#
 # Bug#37161583: Incorrect result with LEFT JOIN and small
 #               join_buffer_size
 CREATE TABLE t1(a INT);
@@ -4567,6 +4926,7 @@ EXPLAIN
 
 Warnings:
 Note	1276	Field or reference 'test.t1.a' of SELECT #2 was resolved in SELECT #1
+Note	1003	/* select#1 */ select `test`.`t1`.`a` AS `a` from `test`.`t1` anti join (`test`.`t2`) on((`test`.`t2`.`b` = `test`.`t1`.`a`)) where true
 TRUNCATE performance_schema.file_summary_by_event_name;
 SET join_buffer_size = DEFAULT;
 SELECT * FROM t1 WHERE NOT EXISTS (SELECT * FROM t2 WHERE a = b);
@@ -4586,4 +4946,26 @@ SELECT COUNT_STAR > 0 FROM performance_schema.file_summary_by_event_name
 WHERE event_name LIKE '%hash_join%';
 COUNT_STAR > 0
 1
+DROP TABLE t1, t2;
+#
+# Bug#37273221: Hypergraph: Inefficient join order when using LIMIT
+#
+CREATE TABLE t1(x INT);
+CREATE TABLE t2(x INT, y VARCHAR(10000));
+INSERT INTO t1 VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10);
+INSERT INTO t2 SELECT x, REPEAT('x', x * 1000) FROM t1 WHERE t1.x < 10;
+ANALYZE TABLE t1, t2;
+Table	Op	Msg_type	Msg_text
+test.t1	analyze	status	OK
+test.t2	analyze	status	OK
+EXPLAIN FORMAT=TREE SELECT * FROM t1, t2 WHERE t1.x = t2.x LIMIT 1;
+EXPLAIN
+-> Limit: 1 row(s)  (rows=1)
+    -> Inner hash join (t2.x = t1.x)  (rows=10)
+        -> Table scan on t2  (rows=9)
+        -> Hash
+            -> Table scan on t1  (rows=10)
+
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t1`.`x` AS `x`,`test`.`t2`.`x` AS `x`,`test`.`t2`.`y` AS `y` from `test`.`t1` join `test`.`t2` where (`test`.`t2`.`x` = `test`.`t1`.`x`) limit 1
 DROP TABLE t1, t2;

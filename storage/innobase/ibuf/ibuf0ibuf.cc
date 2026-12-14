@@ -61,12 +61,14 @@ constexpr uint32_t IBUF_BITMAP = PAGE_DATA;
 #include "buf0rea.h"
 #include "dict0boot.h"
 #include "fil0fil.h"
+#include "fil0pages_persistence_interface.h"
 #include "fsp0fsp.h"
 #include "fsp0sysspace.h"
 #include "fut0lst.h"
 #include "lock0lock.h"
-#include "log0buf.h"
 #include "log0chkp.h"
+#include "log0handler_interface.h"
+#include "log0helpers.h"
 #include "log0recv.h"
 #include "que0que.h"
 #include "rem0cmp.h"
@@ -943,7 +945,7 @@ static inline bool ibuf_fixed_addr_page(const page_id_t &page_id,
 }
 
 /** Checks if a page is a level 2 or 3 page in the ibuf hierarchy of pages.
-Must not be called when recv_no_ibuf_operations==true.
+Must not be called when recv_recovery_is_on().
 @param[in]      page_id         page id
 @param[in]      page_size       page size
 @param[in]      x_latch         false if relaxed check (avoid latching the
@@ -959,7 +961,7 @@ bool ibuf_page_low(const page_id_t &page_id, const page_size_t &page_size,
   mtr_t local_mtr;
   page_t *bitmap_page;
 
-  ut_ad(!recv_no_ibuf_operations);
+  ut_ad(!recv_recovery_is_on());
   ut_ad(x_latch || mtr == nullptr);
 
   if (ibuf_fixed_addr_page(page_id, page_size)) {
@@ -1188,29 +1190,6 @@ static ibuf_op_t ibuf_rec_get_op_type_func(IF_DEBUG(mtr_t *mtr, )
 inline ibuf_op_t ibuf_rec_get_op_type(mtr_t *mtr [[maybe_unused]],
                                       const rec_t *rec) {
   return ibuf_rec_get_op_type_func(IF_DEBUG(mtr, ) rec);
-}
-
-/** Read the first two bytes from a record's fourth field (counter field in
- new records; something else in older records).
- @return "counter" field, or ULINT_UNDEFINED if for some reason it
- can't be read */
-ulint ibuf_rec_get_counter(const rec_t *rec) /*!< in: ibuf record */
-{
-  const byte *ptr;
-  ulint len;
-
-  if (rec_get_n_fields_old_raw(rec) <= IBUF_REC_FIELD_METADATA) {
-    return (ULINT_UNDEFINED);
-  }
-
-  /* nullptr for index as it can't be clustered index */
-  ptr = rec_get_nth_field_old(nullptr, rec, IBUF_REC_FIELD_METADATA, &len);
-
-  if (len >= 2) {
-    return (mach_read_from_2(ptr));
-  } else {
-    return (ULINT_UNDEFINED);
-  }
 }
 
 bool ibuf_rec_has_multi_value(const rec_t *rec) {
@@ -3857,7 +3836,7 @@ static bool ibuf_restore_pos(space_id_t space_id, page_no_t page_no,
     btr_cur_set_deleted_flag_for_ibuf(pcur->get_rec(), nullptr, true, mtr);
 
     ibuf_mtr_commit(mtr);
-    log_buffer_flush_to_disk();
+    ib::redo::must_persist_all(UT_LOCATION_HERE);
     DBUG_SUICIDE();
   }
 #endif /* UNIV_DEBUG || UNIV_IBUF_DEBUG */
@@ -4368,6 +4347,37 @@ bool ibuf_is_empty(void) {
   return (is_empty);
 }
 
+void ibuf_evict_if_has_buffered_changes(const page_id_t &page_id) {
+  fil_space_t *space = fil_space_acquire_silent(page_id.space());
+  if (space == nullptr) {
+    return;
+  }
+
+  const page_size_t page_size(space->flags);
+  if (ibuf_fixed_addr_page(page_id, page_size) ||
+      fsp_descr_page(page_id, page_size)) {
+    fil_space_release(space);
+    return;
+  }
+
+  mtr_t mtr;
+  mtr_start(&mtr);
+
+  const page_t *bitmap_page =
+      ibuf_bitmap_get_map_page(page_id, page_size, UT_LOCATION_HERE, &mtr);
+  const bool buffered =
+      ibuf_bitmap_page_get_bits(bitmap_page, page_id, page_size,
+                                IBUF_BITMAP_BUFFERED, &mtr) != 0;
+
+  mtr_commit(&mtr);
+
+  if (buffered) {
+    buf_page_force_evict(page_id, page_size, true);
+  }
+
+  fil_space_release(space);
+}
+
 /** Prints info of ibuf. */
 void ibuf_print(FILE *file) /*!< in: file where to print */
 {
@@ -4429,10 +4439,6 @@ dberr_t ibuf_check_bitmap_on_import(
   }
 
   size = fil_space_get_size(space_id);
-
-  if (size == 0) {
-    return (DB_TABLE_NOT_FOUND);
-  }
 
   mutex_enter(&ibuf_mutex);
 

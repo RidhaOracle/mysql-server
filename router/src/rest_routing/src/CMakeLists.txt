@@ -34,10 +34,16 @@ ADD_HARNESS_PLUGIN(rest_routing
   rest_routing_plugin.cc
   rest_routing_routes_status.cc
   rest_routing_status.cc
+  rest_routing_guidelines.cc
+  rest_routing_guidelines_schema.cc
   REQUIRES
   routing
   http_server_lib
   rest_api
+  REQUIRES_IF
+  routing_interface
+  http_server_lib_interface
+  rest_api_interface
   DESTINATION "${ROUTER_INSTALL_PLUGINDIR}")
 
 GENERATE_EXPORT_HEADER(rest_routing

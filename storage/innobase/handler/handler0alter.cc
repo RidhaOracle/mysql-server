@@ -46,6 +46,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <sql_table.h>
 #include <sql_thd_internal_api.h>
 #include <sys/types.h>
+#include "btr0btr.h"
 #include "ha_prototypes.h"
 
 #include "db0err.h"
@@ -74,35 +75,36 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "dict0priv.h"
 #include "dict0stats.h"
 #include "dict0stats_bg.h"
+#include "fil0pages_persistence_interface.h"
 #include "fsp0sysspace.h"
 #include "fts0plugin.h"
 #include "fts0priv.h"
 #include "ha_innodb.h"
-#include "ha_innopart.h"
-#include "ha_prototypes.h"
 #include "handler0alter.h"
 #include "lex_string.h"
-#include "log0buf.h"
 #include "log0chkp.h"
+#include "log0helpers.h"
 
 #include "log0ddl.h"
+#include "mem0mem.h"
+#include "mtr0mtr.h"
 #include "my_dbug.h"
 #include "my_io.h"
+#include "mysql/components/services/bulk_data_service.h"
 #include "mysql/strings/m_ctype.h"
 
+#include "api0api.h"
+#include "btr0cur.h"
 #include "clone0api.h"
 #include "ddl0ddl.h"
-#include "dict0dd.h"
-#include "fts0plugin.h"
-#include "fts0priv.h"
-#include "handler0alter.h"
 #include "lock0lock.h"
 #include "mysqld_error.h"
 #include "pars0pars.h"
-#include "partition_info.h"
+#include "rem/rec.h"
 #include "rem0types.h"
 #include "row0ins.h"
 #include "row0log.h"
+#include "row0mysql.h"
 #include "row0sel.h"
 #include "sql/create_field.h"
 #include "srv0mon.h"
@@ -151,7 +153,8 @@ static const Alter_inplace_info::HA_ALTER_FLAGS INNOBASE_INPLACE_IGNORE =
     Alter_inplace_info::ADD_CHECK_CONSTRAINT |
     Alter_inplace_info::DROP_CHECK_CONSTRAINT |
     Alter_inplace_info::SUSPEND_CHECK_CONSTRAINT |
-    Alter_inplace_info::ALTER_COLUMN_VISIBILITY;
+    Alter_inplace_info::ALTER_COLUMN_VISIBILITY |
+    Alter_inplace_info::ALTER_COLUMN_MASKING;
 
 /** Operation allowed with ALGORITHM=INSTANT */
 static const Alter_inplace_info::HA_ALTER_FLAGS INNOBASE_INSTANT_ALLOWED =
@@ -1023,10 +1026,6 @@ enum_alter_inplace_result ha_innobase::check_if_supported_inplace_alter(
     TABLE *altered_table, Alter_inplace_info *ha_alter_info) {
   DBUG_TRACE;
 
-  if (srv_sys_space.created_new_raw()) {
-    return HA_ALTER_INPLACE_NOT_SUPPORTED;
-  }
-
   if (high_level_read_only || srv_force_recovery) {
     if (srv_force_recovery) {
       my_error(ER_INNODB_FORCED_RECOVERY, MYF(0));
@@ -1549,7 +1548,7 @@ int ha_innobase::parallel_scan_init(void *&scan_ctx, size_t *num_threads,
 
   innobase_register_trx(ht, ha_thd(), trx);
 
-  trx_start_if_not_started_xa(trx, false, UT_LOCATION_HERE);
+  trx_start_if_not_started(trx, false, UT_LOCATION_HERE);
 
   trx_assign_read_view(trx);
 
@@ -1559,21 +1558,19 @@ int ha_innobase::parallel_scan_init(void *&scan_ctx, size_t *num_threads,
     max_threads = std::min(max_threads, max_desired_threads);
   }
 
-  max_threads =
-      Parallel_reader::available_threads(max_threads, use_reserved_threads);
-
-  if (max_threads == 0) {
-    return (HA_ERR_GENERIC);
-  }
-
   const auto row_len = m_prebuilt->mysql_row_len;
 
   auto adapter = ut::new_withkey<Parallel_reader_adapter>(
-      UT_NEW_THIS_FILE_PSI_KEY, max_threads, row_len);
+      UT_NEW_THIS_FILE_PSI_KEY, max_threads, row_len, use_reserved_threads);
 
   if (adapter == nullptr) {
-    Parallel_reader::release_threads(max_threads);
     return (HA_ERR_OUT_OF_MEM);
+  }
+
+  max_threads = adapter->max_threads();
+  if (max_threads == 0) {
+    ut::delete_(adapter);
+    return (HA_ERR_GENERIC);
   }
 
   Parallel_reader::Scan_range full_scan{};
@@ -2104,7 +2101,7 @@ added
       DBUG_EXECUTE_IF("innodb_test_no_foreign_idx", index = nullptr;);
 
       /* Check whether there exist such
-      index in the the index create clause */
+      index in the index create clause */
       if (!index &&
           !innobase_find_equiv_index(column_names, static_cast<uint>(i),
                                      ha_alter_info->key_info_buffer,
@@ -2187,7 +2184,7 @@ added
                         referenced_index = nullptr;);
 
         /* Check whether there exist such
-        index in the the index create clause */
+        index in the index create clause */
         if (!referenced_index) {
           dd_table_close(referenced_table, current_thd, &mdl, true);
           dict_sys_mutex_exit();
@@ -2355,6 +2352,7 @@ static void innobase_col_to_mysql(
 void innobase_rec_to_mysql(struct TABLE *table, const rec_t *rec,
                            const dict_index_t *index, const ulint *offsets) {
   uint n_fields = table->s->fields;
+  ulint num_v = 0;
 
   ut_ad(n_fields ==
         dict_table_get_n_tot_u_cols(index->table) -
@@ -2366,9 +2364,9 @@ void innobase_rec_to_mysql(struct TABLE *table, const rec_t *rec,
     ulint ilen;
     const uchar *ifield;
 
-    field->reset();
+    const auto col_n = innobase_is_v_fld(field) ? num_v++ : i - num_v;
 
-    ipos = index->get_col_pos(i, true, false);
+    ipos = index->get_col_pos(col_n, true, innobase_is_v_fld(field));
 
     if (ipos == ULINT_UNDEFINED || rec_offs_nth_extern(index, offsets, ipos)) {
     null_field:
@@ -2408,8 +2406,6 @@ void innobase_fields_to_mysql(struct TABLE *table, const dict_index_t *index,
     Field *field = table->field[i];
     ulint ipos;
     ulint col_n;
-
-    field->reset();
 
     if (innobase_is_v_fld(field)) {
       col_n = num_v;
@@ -4540,7 +4536,7 @@ template <typename Table>
 
   user_table = ctx->new_table;
 
-  trx_start_if_not_started_xa(ctx->prebuilt->trx, true, UT_LOCATION_HERE);
+  trx_start_if_not_started(ctx->prebuilt->trx, true, UT_LOCATION_HERE);
 
   if (ha_alter_info->handler_flags & Alter_inplace_info::DROP_VIRTUAL_COLUMN) {
     if (prepare_inplace_drop_virtual(ha_alter_info, old_table)) {
@@ -4856,8 +4852,8 @@ template <typename Table>
         dict_mem_table_add_col(
             ctx->new_table, ctx->heap, field->field_name, col_type,
             dtype_form_prtype(field_type, charset_no), col_len,
-            !field->is_hidden_by_system(), UINT32_UNDEFINED, UINT8_UNDEFINED,
-            UINT8_UNDEFINED);
+            !field->is_hidden_by_system(), UINT32_UNDEFINED,
+            INVALID_ROW_VERSION, INVALID_ROW_VERSION);
       }
     }
 
@@ -6203,11 +6199,10 @@ to rebuild the template.
 static bool alter_templ_needs_rebuild(TABLE *altered_table,
                                       Alter_inplace_info *ha_alter_info,
                                       dict_table_t *table) {
-  ulint i = 0;
   List_iterator_fast<Create_field> cf_it(
       ha_alter_info->alter_info->create_list);
 
-  for (Field **fp = altered_table->field; *fp; fp++, i++) {
+  for (Field **fp = altered_table->field; *fp; fp++) {
     cf_it.rewind();
     while (const Create_field *cf = cf_it++) {
       for (ulint j = 0; j < table->n_cols; j++) {
@@ -6844,14 +6839,11 @@ but do not touch the data dictionary cache.
       }
     }
 
-    /* During upgrade, inserts into SYS_* should be avoided. */
-    if (!srv_is_upgrade_mode) {
-      DBUG_EXECUTE_IF("innodb_test_cannot_add_fk_system", error = DB_ERROR;);
+    DBUG_EXECUTE_IF("innodb_test_cannot_add_fk_system", error = DB_ERROR;);
 
-      if (error != DB_SUCCESS) {
-        my_error(ER_FK_FAIL_ADD_SYSTEM, MYF(0), fk->id);
-        return true;
-      }
+    if (error != DB_SUCCESS) {
+      my_error(ER_FK_FAIL_ADD_SYSTEM, MYF(0), fk->id);
+      return true;
     }
   }
   DBUG_EXECUTE_IF("ib_drop_foreign_error",
@@ -7206,6 +7198,15 @@ inline void commit_cache_rebuild(ha_innobase_inplace_ctx *ctx) {
 
   error = dict_table_rename_in_cache(ctx->new_table, old_name, false);
   ut_a(error == DB_SUCCESS);
+
+  DBUG_EXECUTE_IF("crash_after_alter_renames_are_complete", {
+    ib::redo::must_persist_all(UT_LOCATION_HERE);
+    /* Remove any mentions of the changed database from redolog, so it is not
+    opened for recovery during redolog recovery and thus is missing from the fil
+    subsystem during the Log_DDL recovery. */
+    pages_persistence->request_sharp_checkpoint();
+    DBUG_SUICIDE();
+  });
 }
 
 /** Set of column numbers */
@@ -7601,7 +7602,7 @@ bool ha_innobase::commit_inplace_alter_table_impl(
   ut_ad(m_prebuilt->table == ctx0->old_table);
   ha_alter_info->group_commit_ctx = nullptr;
 
-  trx_start_if_not_started_xa(m_prebuilt->trx, true, UT_LOCATION_HERE);
+  trx_start_if_not_started(m_prebuilt->trx, true, UT_LOCATION_HERE);
 
   for (inplace_alter_handler_ctx **pctx = ctx_array; *pctx; pctx++) {
     ha_innobase_inplace_ctx *ctx =
@@ -7779,14 +7780,13 @@ rollback_trx:
     /* Test what happens on crash here.
     The data dictionary transaction should be
     rolled back, restoring the old table. */
-    DBUG_EXECUTE_IF("innodb_alter_commit_crash_before_commit",
-                    log_buffer_flush_to_disk();
-                    DBUG_SUICIDE(););
+    DBUG_INJECT_CRASH_WITH_LOG_FLUSH("innodb_alter_commit_crash_before_commit");
     ut_ad(!trx->fts_trx);
 
     DBUG_EXECUTE_IF("innodb_alter_commit_crash_after_commit",
-                    log_make_latest_checkpoint();
-                    log_buffer_flush_to_disk(); DBUG_SUICIDE(););
+                    pages_persistence->request_sharp_checkpoint();
+                    ib::redo::must_persist_all(UT_LOCATION_HERE);
+                    DBUG_SUICIDE(););
   }
 
   /* Update the in-memory structures, close some handles, release
@@ -7956,6 +7956,23 @@ rollback_trx:
       dict_table_autoinc_lock(t);
       dict_table_autoinc_initialize(t, ctx->max_autoinc);
       t->autoinc_persisted = ctx->max_autoinc - 1;
+      /* Alter bumps version of the table in DD and mysql_inplace_alter_table()
+      will call open_table() to "re-open" the table, at which point t->version
+      will be set to match the new (bumped) version from DD.
+      The Persistent Table Metadata in DDTableBuffer has `version` column, and
+      dict_table_apply_dynamic_metadata(t,metadata) will ignore metadata coming
+      from DDTableBuffer if metadata->version doesn't match t->version.
+      Therefore, conceptually, bumping the version invalidates PTM stored for
+      this table in DDTableBuffer.
+      This is very important to set t->autoinc_buffered to 0 to reflect that, as
+      otherwise `ALTER TABLE t AUTO_INCREMENT=MAX(id)- 1M` would leave
+      autoinc_buffered ~1M too large, and thus ~1M subsequent increments would
+      not be persisted properly. That would be perhaps tolerable if the only
+      consequence was just a huge gap in numbering, but because in reality PTM
+      was invalidated, it means the only source of information about autoinc
+      value after restart would be the DD alone, which will keep the
+      MAX(id) - 1M set by ALTER, leading to duplicates after restart. */
+      t->autoinc_buffered = 0;
       dict_table_autoinc_set_col_pos(t, field->field_index());
       dict_table_autoinc_unlock(t);
     }
@@ -9739,6 +9756,7 @@ bool alter_part_factory::create_for_reorg(alter_part_array &to_drop,
 
       case PART_NORMAL:
 
+        ut_ad(old_part_elem != nullptr);
         ut_ad(strcmp(part_elem->partition_name,
                      old_part_elem->partition_name) == 0);
 
@@ -10130,30 +10148,28 @@ int ha_innopart::parallel_scan_init(void *&scan_ctx, size_t *num_threads,
 
   ut_a(max_threads <= Parallel_reader::MAX_THREADS);
 
-  max_threads = static_cast<ulong>(
-      Parallel_reader::available_threads(max_threads, use_reserved_threads));
-
-  if (max_threads == 0) {
-    return (HA_ERR_GENERIC);
-  }
-
   scan_ctx = nullptr;
 
   const auto row_len = m_prebuilt->mysql_row_len;
 
   auto adapter = ut::new_withkey<Parallel_reader_adapter>(
-      UT_NEW_THIS_FILE_PSI_KEY, max_threads, row_len);
+      UT_NEW_THIS_FILE_PSI_KEY, max_threads, row_len, use_reserved_threads);
 
   if (adapter == nullptr) {
-    Parallel_reader::release_threads(max_threads);
     return (HA_ERR_OUT_OF_MEM);
+  }
+
+  max_threads = adapter->max_threads();
+  if (max_threads == 0) {
+    ut::delete_(adapter);
+    return (HA_ERR_GENERIC);
   }
 
   auto trx = m_prebuilt->trx;
 
   innobase_register_trx(ht, ha_thd(), trx);
 
-  trx_start_if_not_started_xa(trx, false, UT_LOCATION_HERE);
+  trx_start_if_not_started(trx, false, UT_LOCATION_HERE);
 
   trx_assign_read_view(trx);
 
@@ -10838,7 +10854,7 @@ bool ha_innopart::prepare_inplace_alter_partition(
     const dd::Table *old_dd_tab, dd::Table *new_dd_tab) {
   clear_ins_upd_nodes();
 
-  trx_start_if_not_started_xa(m_prebuilt->trx, true, UT_LOCATION_HERE);
+  trx_start_if_not_started(m_prebuilt->trx, true, UT_LOCATION_HERE);
 
   if (alter_parts::need_copy(ha_alter_info) &&
       prepare_for_copy_partitions(ha_alter_info)) {
@@ -11242,14 +11258,9 @@ bool ha_innobase::bulk_load_check(THD *) const {
     return false;
   }
 
-  if (!table->has_pk()) {
-    my_error(ER_TABLE_NO_PRIMARY_KEY, MYF(0), table->name.m_name);
-    return false;
-  }
-
-  /* Table should not have indexes other than clustered index. */
-  if (table->get_index_count() > 1) {
-    my_error(ER_INDEX_OTHER_THAN_PK, MYF(0), table->name.m_name);
+  if (dict_table_has_fts_index(table) || table->fts_doc_id_index != nullptr) {
+    my_error(ER_FEATURE_UNSUPPORTED, MYF(0), "Full-Text Index",
+             "LOAD DATA ALGORITHM = BULK");
     return false;
   }
 
@@ -11263,12 +11274,51 @@ bool ha_innobase::bulk_load_check(THD *) const {
     return false;
   }
 
-  if (!btr_is_index_empty(table->first_index())) {
-    my_error(ER_TABLE_NOT_EMPTY, MYF(0), table->name.m_name);
-    return false;
-  }
-
   return true;
+}
+
+int ha_innobase::bulk_load_copy_existing_data(
+    void *load_ctx, size_t thread_idx,
+    Bulk_load::Stat_callbacks &wait_cbk) const {
+  ut_d(auto trx = m_prebuilt->trx);
+  ut_ad(trx_is_started(trx));
+
+  auto *loader = static_cast<ddl_bulk::Loader *>(load_ctx);
+
+  auto db_err = loader->copy_existing_data(m_prebuilt, thread_idx, wait_cbk);
+
+  ut_ad(trx_is_started(trx));
+
+  /* Avoid convert_error_code_to_mysql here as it raises my_error(). This
+  interface is not called on main session thread. We raise the saved error
+  later in main thread when bulk_load_end() is called. Any non zero error
+  code is fine here. */
+  return (db_err == DB_SUCCESS) ? 0 : HA_ERR_GENERIC;
+}
+
+std::string ha_innobase::bulk_load_generate_temporary_table_name() const {
+  std::string table_name = dict_mem_create_temporary_tablename(
+      m_prebuilt->heap, m_prebuilt->table->name.m_name, m_prebuilt->table->id);
+  /* dict_mem_create_temporary_tablename returns a fully-qualified
+  name in the form "db/#sql-ib<id>-<inc>". Strip the schema prefix
+  and only return the base table name as we supply the schema name
+  separately (duplicating the schema name can lead to exceeding table name
+  length constraints and cause ER_UPDATING_DD_TABLE). */
+  auto slash_pos = table_name.find('/');
+  return slash_pos == std::string::npos ? table_name
+                                        : table_name.substr(slash_pos + 1);
+}
+
+bool ha_innobase::bulk_load_set_source_table_data(
+    void *load_ctx,
+    const std::vector<Bulk_load::Source_table_data> &source_table_data) const {
+  auto *loader = static_cast<ddl_bulk::Loader *>(load_ctx);
+  return loader->set_source_table_data(m_prebuilt, source_table_data);
+}
+
+bool ha_innobase::is_table_empty() const {
+  dict_table_t *table = m_prebuilt->table;
+  return btr_is_index_empty(table->first_index());
 }
 
 size_t ha_innobase::bulk_load_available_memory(THD *) const {
@@ -11277,16 +11327,141 @@ size_t ha_innobase::bulk_load_available_memory(THD *) const {
   return max_memory;
 }
 
-void *ha_innobase::bulk_load_begin(THD *thd, size_t data_size, size_t memory,
-                                   size_t num_threads) {
+bool ha_innobase::bulk_load_get_row_id_range(size_t &min, size_t &max) const {
+  auto *table = m_prebuilt->table;
+
+  if (!row_table_got_default_clust_index(table)) {
+    return false;
+  }
+
+  auto *clust = table->first_index();
+
+  ut_a(clust && clust->is_clustered());
+
+  const ulint rowid_pos = clust->get_sys_col_pos(DATA_ROW_ID);
+  ut_a(rowid_pos != ULINT_UNDEFINED);
+
+  mtr_t mtr;
+  mtr_start(&mtr);
+
+  btr_pcur_t min_pcur;
+  min_pcur.open_at_side(true, clust, BTR_SEARCH_LEAF, true, 0, &mtr);
+  min_pcur.move_to_next_on_page();
+
+  const rec_t *min_rec = min_pcur.get_rec();
+
+  if (page_rec_is_supremum(min_rec)) {
+    /* Empty table, use [0,0> to represent empty range. */
+    min = 0;
+    max = 0;
+    mtr_commit(&mtr);
+    return true;
+  }
+
+  ulint len;
+  const byte *field;
+  mem_heap_t *heap = nullptr;
+  ulint *offsets;
+
+  offsets = rec_get_offsets(min_rec, clust, nullptr, ULINT_UNDEFINED,
+                            UT_LOCATION_HERE, &heap);
+  field = rec_get_nth_field(clust, min_rec, offsets, rowid_pos, &len);
+  min = mach_read_from_6(field);
+
+  min_pcur.close();
+  mtr_commit(&mtr);
+  mtr_start(&mtr);
+
+  btr_pcur_t max_pcur;
+  max_pcur.open_at_side(false, clust, BTR_SEARCH_LEAF, true, 0, &mtr);
+  max_pcur.move_to_prev_on_page();
+  /* Step left to last user record, skip supremum */
+  const rec_t *max_rec = max_pcur.get_rec();
+
+  offsets = rec_get_offsets(max_rec, clust, nullptr, ULINT_UNDEFINED,
+                            UT_LOCATION_HERE, &heap);
+  field = rec_get_nth_field(clust, max_rec, offsets, rowid_pos, &len);
+  max = mach_read_from_6(field) + 1;
+
+  if (heap != nullptr) {
+    mem_heap_free(heap);
+  }
+
+  mtr_commit(&mtr);
+  return true;
+}
+
+/** Update the AUTO_INCREMENT state after a successful bulk load.
+The bulk loader bypasses the normal write_row() path, so explicit values loaded
+into the AUTO_INCREMENT column must be reflected in both the in-memory counter
+and the persisted dynamic metadata before the transaction commits.
+@param[in,out] innodb_table InnoDB table being bulk loaded
+@param[in] mysql_table      MySQL table handle for the same table
+@param[in] thd              session executing the bulk load
+@return InnoDB error code */
+static dberr_t bulk_load_update_autoinc_state(dict_table_t *innodb_table,
+                                              const TABLE *mysql_table,
+                                              THD *thd) {
+  Field *autoinc_field = mysql_table->found_next_number_field;
+
+  if (autoinc_field == nullptr) {
+    return DB_SUCCESS;
+  }
+
+  ut_ad(dict_table_has_autoinc_col(innodb_table));
+
+  dict_index_t *index = dict_table_get_index_on_first_col(
+      innodb_table, autoinc_field->field_index());
+  if (index == nullptr) {
+    return DB_ERROR;
+  }
+
+  uint64_t max_autoinc = 0;
+  dberr_t err =
+      row_search_max_autoinc(index, autoinc_field->field_name, &max_autoinc);
+  if (err == DB_RECORD_NOT_FOUND) {
+    return DB_SUCCESS;
+  }
+  if (err != DB_SUCCESS) {
+    return err;
+  }
+
+  ulong offset = 0;
+  ulong increment = 0;
+  thd_get_autoinc(thd, &offset, &increment);
+  if (increment == 0) {
+    increment = 1;
+  }
+
+  const ulonglong next_autoinc = innobase_next_autoinc(
+      max_autoinc, 1, increment, offset, autoinc_field->get_max_int_value());
+
+  dict_table_autoinc_lock(innodb_table);
+  dict_table_autoinc_update_if_greater(innodb_table, next_autoinc);
+  dict_table_autoinc_set_col_pos(innodb_table, autoinc_field->field_index());
+  dict_table_autoinc_unlock(innodb_table);
+
+  if (!innodb_table->is_temporary()) {
+    dict_table_autoinc_persist(innodb_table, max_autoinc);
+  }
+
+  return DB_SUCCESS;
+}
+
+void *ha_innobase::bulk_load_begin(THD *thd, size_t keynr, size_t data_size,
+                                   size_t memory, size_t num_threads) {
   DEBUG_SYNC_C("innodb_bulk_load_begin");
 
-  if (!bulk_load_check(thd)) {
+  if (keynr == 0 && !bulk_load_check(thd)) {
     return nullptr;
   }
 
-  /* Check if the buffer pool size is enough for the threads requested. */
+  /* Update user_thd and allocates Innodb transaction if not there. */
+  update_thd(thd);
+
   dict_table_t *table = m_prebuilt->table;
+  auto trx = m_prebuilt->trx;
+  m_prebuilt->m_thd = thd;
 
   /* Build the template to convert between the two database formats */
   if (m_prebuilt->mysql_template == nullptr ||
@@ -11294,20 +11469,29 @@ void *ha_innobase::bulk_load_begin(THD *thd, size_t data_size, size_t memory,
     build_template(true);
   }
 
-  /* Update user_thd and allocates Innodb transaction if not there. */
-  update_thd(thd);
+  size_t real_keynr = keynr;
+  if (m_prebuilt->clust_index_was_generated) {
+    if (keynr == 0) {
+      real_keynr = MAX_KEY;
+    } else {
+      real_keynr--;
+    }
+  }
 
-  auto trx = m_prebuilt->trx;
-  innobase_register_trx(ht, ha_thd(), trx);
-  trx_start_if_not_started_xa(trx, true, UT_LOCATION_HERE);
+  index_init(real_keynr, false);
 
-  auto observer = ut::new_withkey<Flush_observer>(
-      ut::make_psi_memory_key(mem_key_ddl), table->space, trx, nullptr);
+  if (trx->flush_observer == nullptr) {
+    innobase_register_trx(ht, ha_thd(), trx);
+    trx_start_if_not_started(trx, true, UT_LOCATION_HERE);
 
-  trx_set_flush_observer(trx, observer);
+    auto observer = ut::new_withkey<Flush_observer>(
+        ut::make_psi_memory_key(mem_key_ddl), *trx, nullptr);
+
+    trx_set_flush_observer(trx, observer);
+  }
 
   auto loader = ut::new_withkey<ddl_bulk::Loader>(
-      ut::make_psi_memory_key(mem_key_ddl), num_threads);
+      ut::make_psi_memory_key(mem_key_ddl), num_threads, keynr, trx);
 
   auto db_err = loader->begin(m_prebuilt, data_size, memory);
 
@@ -11329,6 +11513,8 @@ int ha_innobase::bulk_load_execute(THD *thd, void *load_ctx, size_t thread_idx,
   /* Use with bulk_loader.concurrency = 1 to avoid getting hit concurrently. */
   DEBUG_SYNC(thd, "innodb_bulk_load_exec");
 
+  current_thd = thd;
+
   auto loader = static_cast<ddl_bulk::Loader *>(load_ctx);
 
   auto db_err = loader->load(m_prebuilt, thread_idx, rows, wait_cbk);
@@ -11340,6 +11526,37 @@ int ha_innobase::bulk_load_execute(THD *thd, void *load_ctx, size_t thread_idx,
   later in main thread when bulk_load_end() is called. Any non zero error
   code is fine here. */
   return (db_err == DB_SUCCESS) ? 0 : HA_ERR_GENERIC;
+}
+
+int ha_innobase::open_blob(THD *thd [[maybe_unused]], void *load_ctx,
+                           size_t thread_idx, Blob_context &blob_ctx,
+                           unsigned char *blobref) {
+  lob::ref_t ref(blobref);
+
+  auto loader = static_cast<ddl_bulk::Loader *>(load_ctx);
+  dberr_t err = loader->open_blob(thread_idx, blob_ctx, ref);
+  return (err == DB_SUCCESS) ? 0 : HA_ERR_GENERIC;
+}
+
+int ha_innobase::write_blob(THD *thd [[maybe_unused]], void *load_ctx,
+                            size_t thread_idx, Blob_context blob_ctx,
+                            byte *blobref, const unsigned char *data,
+                            size_t data_len) {
+  lob::ref_t ref(blobref);
+
+  auto loader = static_cast<ddl_bulk::Loader *>(load_ctx);
+  dberr_t err = loader->write_blob(thread_idx, blob_ctx, ref, data, data_len);
+  return (err == DB_SUCCESS) ? 0 : HA_ERR_GENERIC;
+}
+
+int ha_innobase::close_blob(THD *thd [[maybe_unused]], void *load_ctx,
+                            size_t thread_idx, Blob_context blob_ctx,
+                            byte *blobref) {
+  lob::ref_t ref(blobref);
+
+  auto loader = static_cast<ddl_bulk::Loader *>(load_ctx);
+  dberr_t err = loader->close_blob(thread_idx, blob_ctx, ref);
+  return (err == DB_SUCCESS) ? 0 : HA_ERR_GENERIC;
 }
 
 int ha_innobase::bulk_load_end(THD *thd, void *load_ctx, bool is_error) {
@@ -11402,23 +11619,31 @@ int ha_innobase::bulk_load_end(THD *thd, void *load_ctx, bool is_error) {
     is_error = true;
   }
 
-  auto db_err = loader->end(m_prebuilt, is_error);
+  auto db_err = loader->end(is_error);
+
+  auto is_last_index = [this, loader]() {
+    return loader->get_keynr() ==
+           this->table->s->keys -
+               (table_share->is_missing_primary_key() ? 0 : 1);
+  };
 
   report_error(loader, db_err, 0);
   if (db_err != DB_SUCCESS) {
     is_error = true;
   }
 
-  auto observer = trx->flush_observer;
-  ut_a(observer != nullptr);
+  if (is_last_index() || is_error) {
+    auto observer = trx->flush_observer;
+    ut_a(observer != nullptr);
 
-  if (is_error) {
-    observer->interrupted();
+    if (is_error) {
+      observer->interrupted();
+    }
+    observer->flush();
+    trx->flush_observer = nullptr;
+
+    ut::delete_(observer);
   }
-  observer->flush();
-  trx->flush_observer = nullptr;
-
-  ut::delete_(observer);
 
   if (!is_error) {
     DBUG_EXECUTE_IF("crash_load_bulk_before_trx_commit", DBUG_SUICIDE(););
@@ -11426,7 +11651,97 @@ int ha_innobase::bulk_load_end(THD *thd, void *load_ctx, bool is_error) {
     auto table = m_prebuilt->table;
     fil_flush(table->space);
   }
+
+  if (is_last_index() && !is_error && db_err == DB_SUCCESS) {
+    db_err = bulk_load_update_autoinc_state(m_prebuilt->table, table, thd);
+    if (db_err != DB_SUCCESS) {
+      is_error = true;
+      my_error(ER_INTERNAL_ERROR, MYF(0),
+               "LOAD BULK DATA failed to update AUTO_INCREMENT state");
+    }
+  }
+
+  /* Update the statistics. */
+  if (is_last_index()) {
+    auto innodb_table = m_prebuilt->table;
+    if (db_err == DB_SUCCESS) {
+      const dict_stats_upd_option_t option =
+          dict_stats_is_persistent_enabled(innodb_table)
+              ? DICT_STATS_RECALC_PERSISTENT
+              : DICT_STATS_RECALC_TRANSIENT;
+
+      const size_t MAX_RETRY = 5;
+      dberr_t updated{DB_SUCCESS};
+
+      for (size_t retry = 0; retry < MAX_RETRY; ++retry) {
+        if (trx->error_state != DB_SUCCESS) {
+          LogErr(INFORMATION_LEVEL, ER_IB_BULK_LOAD_STATS_WARN,
+                 "ddl_bulk::Loader::end()", innodb_table->name.m_name,
+                 (size_t)updated, (size_t)trx->error_state);
+          break;
+        }
+
+        auto savept = trx_savept_take(trx);
+        const bool silent = true;
+        updated = dict_stats_update(innodb_table, option, nullptr, silent);
+
+        if (updated != DB_SUCCESS) {
+          LogErr(INFORMATION_LEVEL, ER_IB_BULK_LOAD_STATS_WARN,
+                 "ddl_bulk::Loader::end()", innodb_table->name.m_name,
+                 (size_t)updated, (size_t)trx->error_state);
+
+          if (updated == DB_LOCK_WAIT_TIMEOUT) {
+            trx_rollback_to_savepoint(trx, &savept);
+            const auto ms = std::chrono::milliseconds{20 * (1 + retry)};
+            std::this_thread::sleep_for(ms);
+            LogErr(INFORMATION_LEVEL, ER_IB_BULK_LOAD_STATS_INFO,
+                   "ddl_bulk::Loader::end()", "Retrying",
+                   innodb_table->name.m_name, (size_t)updated,
+                   (size_t)trx->error_state);
+            continue;
+          }
+        }
+
+        break;
+      }
+      if (updated != DB_SUCCESS || trx->error_state != DB_SUCCESS) {
+        LogErr(WARNING_LEVEL, ER_IB_BULK_LOAD_STATS_WARN,
+               "ddl_bulk::Loader::end()", innodb_table->name.m_name,
+               (size_t)updated, (size_t)trx->error_state);
+      } else {
+        LogErr(INFORMATION_LEVEL, ER_IB_BULK_LOAD_STATS_INFO,
+               "ddl_bulk::Loader::end()", "PASS", innodb_table->name.m_name,
+               (size_t)updated, (size_t)trx->error_state);
+      }
+    }
+    DBUG_EXECUTE_IF("crash_bulk_load_after_stats", DBUG_SUICIDE(););
+  }
+
   ut::delete_(loader);
+
   /* We raise the error in report_error. */
-  return (db_err == DB_SUCCESS) ? 0 : HA_ERR_GENERIC;
+  bool any_error = is_error || db_err != DB_SUCCESS;
+  return any_error ? HA_ERR_GENERIC : 0;
+}
+
+int ha_innobase::bulk_load_preserve_auto_increment(
+    ulonglong auto_increment_value) {
+  if (auto_increment_value == 0 || table->found_next_number_field == nullptr) {
+    return 0;
+  }
+
+  dict_table_t *innodb_table = m_prebuilt->table;
+  dict_table_autoinc_lock(innodb_table);
+  dict_table_autoinc_update_if_greater(innodb_table, auto_increment_value);
+  const uint64_t final_autoinc = dict_table_autoinc_read(innodb_table);
+  dict_table_autoinc_set_col_pos(innodb_table,
+                                 table->found_next_number_field->field_index());
+  dict_table_autoinc_unlock(innodb_table);
+
+  if (!innodb_table->is_temporary()) {
+    /* DD stores the last assigned value; the in-memory counter is next. */
+    dict_table_autoinc_persist(innodb_table, final_autoinc - 1);
+  }
+
+  return 0;
 }

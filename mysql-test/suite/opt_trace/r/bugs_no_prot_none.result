@@ -1,3 +1,4 @@
+include/rpl/set_gtid_mode_off.inc
 set optimizer_trace_max_mem_size=1048576;
 SET end_markers_in_json=on;
 SET optimizer_trace="enabled=on,one_line=off";
@@ -2255,6 +2256,24 @@ EXPLAIN SELECT c1, c2 FROM t1 ORDER BY c1 DESC LIMIT 1	{
             "reconsidering_access_paths_for_index_ordering": {
               "clause": "ORDER BY",
               "steps": [
+                {
+                  "test_if_cheaper_ordering": {
+                    "read_cost": 1,
+                    "fanout": 1,
+                    "refkey_rows_estimate": 1000,
+                    "indexes": [
+                      {
+                        "index": "PRIMARY",
+                        "is_covering": true,
+                        "select_limit": 1,
+                        "index_scan_cost": 0.25,
+                        "rows": 1000,
+                        "best_so_far": true
+                      }
+                    ] /* indexes */,
+                    "selected_index": "PRIMARY"
+                  } /* test_if_cheaper_ordering */
+                }
               ] /* steps */,
               "index_order_summary": {
                 "table": "`t1`",
@@ -2375,3 +2394,4 @@ OR t1.i1 IS NULL AND t1.pk >= 9;
 pk	i1	vc	vc2	vc	pk
 10	NULL	what	there	NULL	NULL
 DROP TABLE t1, t2;
+include/rpl/set_gtid_mode_on.inc

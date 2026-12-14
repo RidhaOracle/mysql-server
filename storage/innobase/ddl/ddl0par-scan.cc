@@ -33,11 +33,16 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "ddl0impl-cursor.h"
 #include "row0pread.h"
 #include "row0row.h"
+#include "sync0debug.h"
 #include "ut0stage.h"
 
-#ifdef UNIV_DEBUG
 #include <current_thd.h>
-#endif /* UNIV_DEBUG */
+#include <sql/sql_class.h>
+#include <sql_thd_internal_api.h>
+
+#ifdef HAVE_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 
 namespace ddl {
 
@@ -115,16 +120,17 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
       }
 
       if (!m_single_threaded_mode) {
-        /* Check how many threads can actually be allocated. */
-        n_threads = Parallel_reader::available_threads(use_n_threads, false);
-
-        /* May as well do a synchronous read. */
-        if (n_threads == 1) {
-          Parallel_reader::release_threads(n_threads);
-          n_threads = 0;
-        }
+        n_threads = use_n_threads;
       }
     }
+  }
+
+  Parallel_reader reader{n_threads};
+  n_threads = reader.max_threads();
+
+  /* May as well do a synchronous read. */
+  if (n_threads == 1) {
+    n_threads = 0;
   }
 
   const auto use_n_threads = n_threads == 0 ? 1 : n_threads;
@@ -180,8 +186,6 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
       }
     }
   }
-
-  Parallel_reader reader{n_threads};
 
   const Parallel_reader::Scan_range FULL_SCAN;
 
@@ -263,26 +267,57 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
 
   size_t nr{};
 
-  /* current_thread is a thread local variable. Set current_thd it
-  to the user thread's THD  instance so that the debug sync calls
-  will trigger for the spawned threads too. */
-  IF_DEBUG(reader.set_start_callback([&](Thread_ctx *thread_ctx) {
+  /* current_thd is thread-local. In sync mode, worker callbacks run on the
+  caller thread (which already has a THD). For spawned worker threads, create
+  an internal THD and clean it up at thread finish. */
+  reader.set_start_callback([&](Thread_ctx *thread_ctx) {
     if (thread_ctx->get_state() == Parallel_reader::State::THREAD) {
-      current_thd = m_ctx.thd();
+      if (!reader.is_sync()) {
+        ut_ad(current_thd == nullptr);
+        auto thd = create_internal_thd();
+        if (thd == nullptr) {
+          return DB_OUT_OF_MEMORY;
+        }
+        auto caller_thd = m_ctx.thd();
+        ut_ad_ne(caller_thd, nullptr);
+        ut_ad_eq(current_thd, thd);
+        /* Worker scan threads call Field::date_flags() when reporting
+        duplicates (via Dup::report()), which needs the caller thread's
+        sql_mode, so we only copy this from the caller thread. */
+#ifdef HAVE_ASAN
+        ASAN_POISON_MEMORY_REGION((void *)&thd->variables,
+                                  sizeof(thd->variables));
+        ASAN_UNPOISON_MEMORY_REGION((void *)&thd->variables.sql_mode,
+                                    sizeof(thd->variables.sql_mode));
+#endif
+        thd->variables.sql_mode = caller_thd->variables.sql_mode;
+        ut_d(Sync_point::clone_from(caller_thd);)
+      }
     }
     return DB_SUCCESS;
-  });)
+  });
 
   /* Called when a thread finishes traversing a page and when it completes. */
   reader.set_finish_callback([&](Thread_ctx *thread_ctx) {
+    const auto state = thread_ctx->get_state();
     if (reader.is_error_set()) {
+      if (state == Parallel_reader::State::THREAD && !reader.is_sync()) {
+        auto thd = current_thd;
+        ut_ad_ne(thd, nullptr);
+#ifdef HAVE_ASAN
+        ASAN_UNPOISON_MEMORY_REGION((void *)&thd->variables,
+                                    sizeof(thd->variables));
+#endif
+        ut_d(Sync_point::erase(thd));
+        destroy_internal_thd(thd);
+      }
       return reader.get_error_state();
     }
 
     dberr_t err{DB_SUCCESS};
     const auto thread_id = thread_ctx->m_thread_id;
 
-    switch (thread_ctx->get_state()) {
+    switch (state) {
       case Parallel_reader::State::PAGE:
         if (!batch_insert.empty()) {
           err = batch_inserter(thread_ctx);
@@ -306,6 +341,9 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
         return err;
 
       case Parallel_reader::State::THREAD: {
+        auto thd = current_thd;
+        ut_a(thd != nullptr);
+
         ut_a(n_rows[thread_id] == 0);
 
         /* End of index scan. */
@@ -315,7 +353,16 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
 
         m_eof = true;
 
-        return bulk_inserter(thread_ctx, row);
+        err = bulk_inserter(thread_ctx, row);
+        if (!reader.is_sync()) {
+#ifdef HAVE_ASAN
+          ASAN_UNPOISON_MEMORY_REGION((void *)&thd->variables,
+                                      sizeof(thd->variables));
+#endif
+          ut_d(Sync_point::erase(thd));
+          destroy_internal_thd(thd);
+        }
+        return err;
       }
 
       case Parallel_reader::State::CTX:
@@ -376,7 +423,7 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
       });
 
   if (err == DB_SUCCESS) {
-    err = reader.run(n_threads);
+    err = reader.run();
 
     if (err == DB_OUT_OF_RESOURCES) {
       ut_a(!m_single_threaded_mode);
@@ -390,7 +437,7 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
         builder->fallback_to_single_thread();
       }
 
-      err = reader.run(0);
+      err = reader.run_sync();
     }
   }
 

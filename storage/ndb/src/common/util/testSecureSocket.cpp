@@ -22,8 +22,9 @@
    along with this program; if not, write to the Free Software
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 */
-#include <assert.h>
-#include <stdio.h>
+#include <cassert>
+#include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "openssl/err.h"
@@ -82,15 +83,6 @@
    The two-thread design is based on the threaded echo server and test client
    from Richard Stevens "Unix Network Programming," 2nd ed., chapter 23.
 */
-
-/* EL6 and EL7 have OpenSSL 1.0.2 (FIPS); this test will not compile */
-#if OPENSSL_VERSION_NUMBER < 0x10003000L
-int main() {
-  printf("%s\n", OPENSSL_VERSION_TEXT);
-  ok(1, "OpenSSL too old. Not testing.");
-  return 0;
-}
-#else
 
 #define POLL_TIMEOUT -3
 
@@ -217,9 +209,12 @@ TlsService::TlsService(bool sink) : m_sink(sink) {
   X509_set_pubkey(tls_cert, tls_key);
 
   /* Set the names */
-  X509_NAME *name = X509_get_subject_name(tls_cert);
+  X509_NAME *name = X509_NAME_new();
+  assert(name);
   X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                              (const unsigned char *)common_name, -1, -1, 0);
+  X509_set_subject_name(tls_cert, name);
+  X509_NAME_free(name);
   X509_set_issuer_name(tls_cert, X509_get_subject_name(tls_cert));
 
   /* Set the expiration date */
@@ -400,13 +395,13 @@ class ClientTest {
 };
 
 void *runClientSendThread(void *p) {
-  ClientTest *t = (ClientTest *)p;
+  auto *t = (ClientTest *)p;
   t->runTestSend();
   my_thread_exit(&t->sendStatus);
 }
 
 void *runClientRecvThread(void *p) {
-  ClientTest *t = (ClientTest *)p;
+  auto *t = (ClientTest *)p;
   t->runTestRecv();
   my_thread_exit(&t->recvStatus);
 }
@@ -687,7 +682,7 @@ int SendTest::runTest() {
 }
 
 int SendTest::testRecv() {
-  while (1) {
+  while (true) {
     int r = recv(m_buff_size);
     if (verbose()) printf("                    RECV    .. %d \n", r);
     if (r < 1 && r != TLS_BUSY_TRY_AGAIN) return r;
@@ -738,7 +733,7 @@ int ReadLineTest::testRecv() {
   if (opt_data_dest && !outfp) return error_message("Destination file", -1);
   int r = 0;
   int elapsed_time;
-  while (1) {
+  while (true) {
     elapsed_time = 0;
     r = m_socket.readln(m_timeout, &elapsed_time, m_recv_buffer, m_buff_size,
                         nullptr);
@@ -823,7 +818,7 @@ class WritevTest : public SendTest {
 
 WritevTest::WritevTest(NdbSocket &s, const char *name, size_t buff,
                        std::vector<int> dist)
-    : SendTest(s, name, buff), m_buffer_dist(dist) {
+    : SendTest(s, name, buff), m_buffer_dist(std::move(dist)) {
   size_t size = m_buff_size;
   int n = 0;
   for (n = 0; n < IovList::MaxBuffers; n++) m_iov.iov(n).iov_len = 0;
@@ -846,7 +841,7 @@ WritevTest::WritevTest(NdbSocket &s, const char *name, size_t buff,
 int WritevTest::retry_writev() {
   IovList iov(m_iov);
   int nsent = 0;
-  while (1) {
+  while (true) {
     int r = iov.writev(m_socket, m_timeout);
     if (r > 0) nsent += r;
     if (verbose()) printf("WRITEV  .. %d .. %llu \n", r, m_bytes_sent + nsent);
@@ -864,7 +859,7 @@ int WritevTest::testSend() {
   FILE *infp = fopen(opt_data_source, "r");
   int sent = 0;
 
-  while (1) {
+  while (true) {
     m_bytes_sent += sent;
     if (m_bytes_sent >= m_test_bytes) break;
 
@@ -986,8 +981,8 @@ int run_client(const char *server_host) {
 /* Server */
 void run_server(bool standalone = false) {
   SocketServer server;
-  PlainService *s1 = new PlainService(opt_sink);
-  TlsService *s2 = new TlsService(opt_sink);
+  auto *s1 = new PlainService(opt_sink);
+  auto *s2 = new TlsService(opt_sink);
   unsigned short port = opt_port;
   const char *srvType = opt_sink ? "sink" : "echo";
 
@@ -1069,5 +1064,3 @@ int main(int argc, char **argv) {
 
   return 0;
 }
-
-#endif /* OPENSSL_VERSION_NUMBER < x */

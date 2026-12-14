@@ -25,6 +25,8 @@
 /* Copy data from a text file to table */
 
 #include "sql/sql_load.h"
+#include "my_sqlcommand.h"
+#include "sql/mysqld_cs.h"
 
 #include <fcntl.h>
 #include <limits.h>
@@ -37,7 +39,9 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <memory>
 #include <sstream>
+#include <string>
 
 #include "my_base.h"
 #include "my_bitmap.h"
@@ -67,6 +71,8 @@
 #include "sql/dd/cache/dictionary_client.h"  // dd::cache::Dictionary_client
 #include "sql/dd/dd_table.h"                 // dd::table_storage_engine
 #include "sql/dd/types/abstract_table.h"
+#include "sql/dd/types/schema.h"  // dd::Schema
+#include "sql/debug_sync.h"
 #include "sql/derror.h"
 #include "sql/error_handler.h"  // Ignore_error_handler
 #include "sql/field.h"
@@ -87,6 +93,8 @@
 #include "sql/sql_class.h"
 #include "sql/sql_data_change.h"
 #include "sql/sql_error.h"
+#include "sql/sql_exchange.h"
+#include "sql/sql_foreign_key_constraint.h"
 #include "sql/sql_insert.h"  // check_that_all_fields_are_given_values,
 #include "sql/sql_lex.h"
 #include "sql/sql_list.h"
@@ -111,7 +119,203 @@
 class READ_INFO;
 
 using std::max;
-using std::min;
+
+/**
+  Lock a generated backup table name and verify that it is not already in use.
+
+  @param thd          Thread context.
+  @param schema_name  Schema containing the table.
+  @param table_name   Original table name, used for error reporting.
+  @param backup_name  Generated name for the backup table.
+
+  @retval false  Success.
+  @retval true   Error.
+*/
+static bool lock_and_check_bulk_load_backup_name(
+    THD *thd, const std::string &schema_name, const std::string &table_name,
+    const std::string &backup_name) {
+  MDL_request backup_name_mdl_request;
+  MDL_REQUEST_INIT(&backup_name_mdl_request, MDL_key::TABLE,
+                   schema_name.c_str(), backup_name.c_str(), MDL_EXCLUSIVE,
+                   MDL_TRANSACTION);
+
+  if (thd->mdl_context.acquire_lock(&backup_name_mdl_request,
+                                    thd->variables.lock_wait_timeout)) {
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), table_name.c_str(),
+             "Failed to acquire metadata lock on temporary backup table name "
+             "for table duplication during incremental bulk load!");
+    return true;
+  }
+
+  const dd::Table *backup_table = nullptr;
+  if (thd->dd_client()->acquire(schema_name.c_str(), backup_name.c_str(),
+                                &backup_table)) {
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), table_name.c_str(),
+             "Failed to check temporary backup table name for table "
+             "duplication during incremental bulk load!");
+    return true;
+  }
+
+  if (backup_table != nullptr) {
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), table_name.c_str(),
+             "Temporary backup table name already exists!");
+    return true;
+  }
+
+  return false;
+}
+
+/**
+  Rename a table as part of an atomic copy-style bulk load replacement.
+
+  The rename does not commit data dictionary changes or rename generated
+  foreign key names.
+
+  @param thd           Thread context.
+  @param hton          Table storage engine handlerton.
+  @param schema        Data dictionary object for the table schema.
+  @param schema_name   Schema containing the table.
+  @param table_name    Original table name, used for error reporting.
+  @param from_name     Current name of the table being renamed.
+  @param from_fk_name  Name used to identify self-referencing foreign keys.
+  @param to_name       New name for the table.
+
+  @retval false  Success.
+  @retval true   Error.
+*/
+static bool rename_table_for_bulk_load(THD *thd, handlerton *hton,
+                                       const dd::Schema &schema,
+                                       const std::string &schema_name,
+                                       const std::string &table_name,
+                                       const std::string &from_name,
+                                       const std::string &from_fk_name,
+                                       const std::string &to_name) {
+  constexpr uint flags = NO_DD_COMMIT | NO_FK_RENAME;
+
+  const dd::Table *from_table_def = nullptr;
+  const dd::cache::Dictionary_client::Auto_releaser releaser(thd->dd_client());
+  if (thd->dd_client()->acquire(schema_name.c_str(), from_name.c_str(),
+                                &from_table_def) ||
+      from_table_def == nullptr) {
+    std::string message = "Failed to acquire table definition for '";
+    message += from_name;
+    message += "' during copy-style replacement!";
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), table_name.c_str(),
+             message.c_str());
+    return true;
+  }
+
+  /*
+    mysql_rename_table() renames generated check constraint names. Lock their
+    source and target names before it updates the data dictionary.
+  */
+  if (lock_check_constraint_names_for_rename(
+          thd, schema_name.c_str(), from_name.c_str(), from_table_def,
+          schema_name.c_str(), to_name.c_str())) {
+    std::string message =
+        "Failed to acquire metadata locks on check "
+        "constraint names for table '";
+    message += from_name;
+    message += "' during copy-style replacement!";
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), table_name.c_str(),
+             message.c_str());
+    return true;
+  }
+
+  if (mysql_rename_table(thd, hton, schema_name.c_str(), from_name.c_str(),
+                         schema_name.c_str(), from_fk_name.c_str(), schema,
+                         schema_name.c_str(), to_name.c_str(), flags)) {
+    std::string message = "Failed to rename table from '";
+    message += from_name;
+    message += "' to '";
+    message += to_name;
+    message += "' during copy-style replacement!";
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), table_name.c_str(),
+             message.c_str());
+    return true;
+  }
+
+  return false;
+}
+
+static bool replace_table_for_bulk_load(THD *thd, handlerton *hton,
+                                        Table_ref *table_ref,
+                                        const std::string &schema_name,
+                                        const std::string &original_name,
+                                        const std::string &loaded_table_name,
+                                        const std::string &backup_name) {
+  /*
+    Generated backup names are only reasonably unique. Lock the rename target
+    while verifying that no existing table uses it.
+  */
+  if (lock_and_check_bulk_load_backup_name(thd, schema_name, original_name,
+                                           backup_name))
+    return true;
+
+  const dd::Schema *schema = nullptr;
+  if (thd->dd_client()->acquire(schema_name.c_str(), &schema) ||
+      schema == nullptr) {
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), original_name.c_str(),
+             "Failed to acquire schema for table replacement after incremental "
+             "bulk load!");
+    return true;
+  }
+
+  if (table_ref->table == nullptr) {
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), original_name.c_str(),
+             "Failed to find open table for table replacement after "
+             "incremental bulk load!");
+    return true;
+  }
+
+  /*
+    Match ALTER TABLE COPY: evict open and cached instances of the old table
+    before renaming it to the backup that will later be dropped.
+  */
+  assert(thd->mdl_context.owns_equal_or_stronger_lock(
+      MDL_key::TABLE, schema_name.c_str(), original_name.c_str(),
+      MDL_EXCLUSIVE));
+  close_all_tables_for_name(thd, table_ref->table->s, false, nullptr);
+  table_ref->table = nullptr;
+
+  /*
+    Incremental bulk load replaces only the physical parent table. The loaded
+    duplicate has the same definition and logical name, so FK children must not
+    follow either internal rename and their definitions need no adjustment.
+  */
+  if (rename_table_for_bulk_load(thd, hton, *schema, schema_name, original_name,
+                                 original_name, original_name, backup_name))
+    return true;
+
+  if (rename_table_for_bulk_load(thd, hton, *schema, schema_name, original_name,
+                                 loaded_table_name, original_name,
+                                 original_name))
+    return true;
+
+  /* Reload reverse FK metadata for the newly installed parent definition. */
+  if (adjust_fk_parents(thd, schema_name.c_str(), original_name.c_str(), true,
+                        nullptr)) {
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), original_name.c_str(),
+             "Failed to refresh foreign key parent metadata after table "
+             "replacement for incremental bulk load!");
+    return true;
+  }
+
+  close_thread_tables(thd);
+
+  if (quick_rm_table(thd, hton, schema_name.c_str(), backup_name.c_str(),
+                     NO_DD_COMMIT)) {
+    my_error(ER_LOAD_BULK_DATA_FAILED, MYF(0), original_name.c_str(),
+             "Failed to remove temporary backup table after table "
+             "replacement for incremental bulk load!");
+    return true;
+  }
+
+  tdc_remove_table(thd, TDC_RT_REMOVE_ALL, schema_name.c_str(),
+                   backup_name.c_str(), false);
+
+  return false;
+}
 
 /*
   Temporary NULL values must outlive temporary nullability so that NOT NULL
@@ -360,8 +564,9 @@ bool Sql_cmd_load_table::validate_table_for_bulk_load(
     return true;
   }
 
-  if (table_ref->table->part_info != nullptr) {
-    my_error(ER_NOT_SUPPORTED_YET, MYF(0), "Partitioned Table");
+  if (table_ref->table->part_info != nullptr && m_opt_partitions == nullptr) {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+             "Partitioned Table without explicit PARTITION clause.");
     return true;
   }
 
@@ -378,6 +583,243 @@ bool Sql_cmd_load_table::validate_table_for_bulk_load(
   return false;
 }
 
+bool Sql_cmd_load_table::duplicate_table_for_bulk_load(
+    THD *thd, std::string &temp_name, const std::string &schema_name,
+    Table_ref *new_table_ref) {
+  auto *original_table_ref = thd->lex->query_tables;
+  temp_name = original_table_ref->table->file
+                  ->bulk_load_generate_temporary_table_name();
+
+  new_table_ref->table_name = temp_name.c_str();
+  new_table_ref->table_name_length = temp_name.length();
+  new_table_ref->db = schema_name.c_str();
+  new_table_ref->db_length = schema_name.length();
+  new_table_ref->alias = new_table_ref->table_name;
+  HA_CREATE_INFO info;
+  info.init_create_options_from_share(original_table_ref->table->s, 0);
+
+  new_table_ref->open_strategy = Table_ref::OPEN_FOR_CREATE;
+  MDL_REQUEST_INIT(&new_table_ref->mdl_request, MDL_key::TABLE,
+                   new_table_ref->db, new_table_ref->table_name, MDL_EXCLUSIVE,
+                   MDL_TRANSACTION);
+
+  if (lock_table_names(thd, new_table_ref, nullptr,
+                       thd->variables.lock_wait_timeout, 0)) {
+    return true;
+  }
+  close_thread_tables(thd);
+  original_table_ref->table = nullptr;
+  thd->lex->create_info = &info;
+  thd->lex->sql_command = SQLCOM_CREATE_TABLE;
+  auto res = mysql_create_like_table(thd, new_table_ref, original_table_ref,
+                                     &info, MYSQL_OPEN_HAS_MDL_LOCK, true);
+  thd->lex->sql_command = SQLCOM_LOAD;
+  return res;
+}
+
+bool Sql_cmd_load_table::validate_check_constraints_for_bulk_load(
+    THD *thd, TABLE *table) {
+  DBUG_TRACE;
+  assert(table != nullptr);
+
+  if (table->table_check_constraint_list == nullptr) return false;
+
+  bool has_enforced_check_constraint = false;
+  for (auto &table_cc : *table->table_check_constraint_list) {
+    if (table_cc.is_enforced()) {
+      has_enforced_check_constraint = true;
+      break;
+    }
+  }
+
+  if (!has_enforced_check_constraint) return false;
+
+  MY_BITMAP saved_read_set{};
+  MY_BITMAP saved_write_set{};
+  MY_BITMAP saved_read_set_internal{};
+  if (bitmap_init(&saved_read_set, nullptr, table->s->fields) ||
+      bitmap_init(&saved_write_set, nullptr, table->s->fields) ||
+      bitmap_init(&saved_read_set_internal, nullptr, table->s->fields)) {
+    if (saved_read_set.bitmap != nullptr) bitmap_free(&saved_read_set);
+    if (saved_write_set.bitmap != nullptr) bitmap_free(&saved_write_set);
+    if (saved_read_set_internal.bitmap != nullptr)
+      bitmap_free(&saved_read_set_internal);
+    my_error(ER_OUT_OF_RESOURCES, MYF(0));
+    return true;
+  }
+
+  bitmap_copy(&saved_read_set, table->read_set);
+  bitmap_copy(&saved_write_set, table->write_set);
+  bitmap_copy(&saved_read_set_internal, &table->read_set_internal);
+  const Key_map saved_covering_keys = table->covering_keys;
+  const Key_map saved_merge_keys = table->merge_keys;
+
+  auto restore_column_maps = create_scope_guard([&]() {
+    bitmap_copy(table->read_set, &saved_read_set);
+    bitmap_copy(table->write_set, &saved_write_set);
+    bitmap_copy(&table->read_set_internal, &saved_read_set_internal);
+    table->covering_keys = saved_covering_keys;
+    table->merge_keys = saved_merge_keys;
+    table->file->column_bitmaps_signal();
+    bitmap_free(&saved_read_set);
+    bitmap_free(&saved_write_set);
+    bitmap_free(&saved_read_set_internal);
+  });
+
+  table->covering_keys = table->s->keys_for_keyread;
+  table->merge_keys.clear_all();
+  table->clear_column_bitmaps();
+  table->mark_check_constraint_columns(false);
+  table->file->column_bitmaps_signal();
+
+  const bool need_handler_lock = table->s->tmp_table == NO_TMP_TABLE &&
+                                 table->file->get_lock_type() == F_UNLCK;
+  if (need_handler_lock && table->file->ha_external_lock(thd, F_RDLCK)) {
+    return true;
+  }
+  auto release_handler_lock = create_scope_guard([&]() {
+    if (need_handler_lock) {
+      (void)table->file->ha_external_lock(thd, F_UNLCK);
+    }
+  });
+
+  table->file->start_psi_batch_mode();
+  bool psi_batch_started = true;
+  auto end_psi_batch_mode = create_scope_guard([&]() {
+    if (psi_batch_started) table->file->end_psi_batch_mode();
+  });
+
+  int error = table->file->ha_rnd_init(true);
+  if (error) {
+    table->file->print_error(error, MYF(0));
+    return true;
+  }
+
+  bool scan_started = true;
+  auto end_scan = create_scope_guard([&]() {
+    if (scan_started && table->file->inited == handler::RND)
+      (void)table->file->ha_rnd_end();
+  });
+
+  DEBUG_SYNC(thd, "bulk_load_before_check_validation");
+  DBUG_EXECUTE_IF("crash_load_bulk_before_check_validation", DBUG_SUICIDE(););
+
+  for (;;) {
+    if (thd->killed) {
+      thd->send_kill_message();
+      return true;
+    }
+
+    error = table->file->ha_rnd_next(table->record[0]);
+    if (error != 0) {
+      if (error == HA_ERR_RECORD_DELETED) continue;
+      if (error == HA_ERR_END_OF_FILE) break;
+
+      table->file->print_error(error, MYF(0));
+      return true;
+    }
+
+    if (invoke_table_check_constraints(thd, table)) return true;
+  }
+
+  error = table->file->ha_rnd_end();
+  scan_started = false;
+  if (error) {
+    table->file->print_error(error, MYF(0));
+    return true;
+  }
+
+  table->file->end_psi_batch_mode();
+  psi_batch_started = false;
+  return false;
+}
+
+bool Sql_cmd_load_table::run_bulk_driver_for_target(
+    THD *thd, Table_ref *table_ref, Table_ref *new_table_ref,
+    bool has_duplicate_table, const std::string *partition_name_ptr,
+    Bulk_load_file_info &info, Bulk_source src, size_t &affected_rows) {
+  TABLE *saved_open_tables = thd->open_tables;
+
+  Table_ref table_ref_copy(table_ref->db, table_ref->db_length,
+                           table_ref->table_name, table_ref->table_name_length,
+                           table_ref->alias, table_ref->lock_descriptor().type,
+                           table_ref->mdl_request.type);
+  table_ref_copy.open_strategy = table_ref->open_strategy;
+  table_ref_copy.open_type = table_ref->open_type;
+  table_ref_copy.required_type = table_ref->required_type;
+  table_ref_copy.mdl_request.ticket = table_ref->mdl_request.ticket;
+
+  Table_ref new_table_ref_copy;
+  Table_ref *new_table_ref_ptr = nullptr;
+  if (has_duplicate_table && new_table_ref != nullptr) {
+    new_table_ref_copy = Table_ref(
+        new_table_ref->db, new_table_ref->db_length, new_table_ref->table_name,
+        new_table_ref->table_name_length, new_table_ref->alias,
+        new_table_ref->lock_descriptor().type, new_table_ref->mdl_request.type);
+    new_table_ref_copy.open_strategy = new_table_ref->open_strategy;
+    new_table_ref_copy.open_type = new_table_ref->open_type;
+    new_table_ref_copy.required_type = new_table_ref->required_type;
+    new_table_ref_copy.mdl_request.ticket = new_table_ref->mdl_request.ticket;
+    new_table_ref_ptr = &new_table_ref_copy;
+  }
+
+  List<String> partitions;
+  String partition_name_storage;
+  if (partition_name_ptr != nullptr) {
+    partition_name_storage.set_charset(character_set_filesystem);
+    partition_name_storage.copy(partition_name_ptr->c_str(),
+                                partition_name_ptr->length(),
+                                character_set_filesystem);
+    info.m_current_partition = *partition_name_ptr;
+    partitions.push_back(&partition_name_storage);
+    table_ref_copy.partition_names = &partitions;
+    if (new_table_ref_ptr != nullptr)
+      new_table_ref_ptr->partition_names = &partitions;
+  } else {
+    info.m_current_partition.clear();
+    table_ref_copy.partition_names = nullptr;
+    if (new_table_ref_ptr != nullptr)
+      new_table_ref_ptr->partition_names = nullptr;
+  }
+
+  thd->set_open_tables(nullptr);
+  auto cleanup_open_tables = create_scope_guard([&]() {
+    close_thread_tables(thd);
+    table_ref_copy.table = nullptr;
+    if (new_table_ref_ptr != nullptr) new_table_ref_ptr->table = nullptr;
+    thd->set_open_tables(saved_open_tables);
+  });
+
+  Open_table_context ot_ctx(thd, MYSQL_OPEN_REOPEN);
+  if (open_table(thd, &table_ref_copy, &ot_ctx)) {
+    my_error(ER_INTERNAL_ERROR, MYF(0), "BULK LOAD: open_table failed");
+    return true;
+  }
+
+  if (has_duplicate_table && new_table_ref_ptr != nullptr) {
+    Open_table_context duplicate_ot_ctx(thd, MYSQL_OPEN_REOPEN);
+    if (open_table(thd, new_table_ref_ptr, &duplicate_ot_ctx)) {
+      my_error(ER_INTERNAL_ERROR, MYF(0),
+               "BULK LOAD: open_table failed on duplicate table");
+      return true;
+    }
+  }
+
+  size_t affected_rows_partition = 0;
+  TABLE *duplicate_table = (has_duplicate_table && new_table_ref_ptr != nullptr)
+                               ? new_table_ref_ptr->table
+                               : nullptr;
+  if (!bulk_driver_service(thd, table_ref_copy.table, duplicate_table, info,
+                           src, affected_rows_partition)) {
+    my_error(ER_INTERNAL_ERROR, MYF(0),
+             "BULK LOAD: bulk_driver_service failed");
+    return true;
+  }
+
+  affected_rows += affected_rows_partition;
+  return false;
+}
+
 /**
   Execute BULK LOAD DATA
   @param thd Current thread.
@@ -385,6 +827,13 @@ bool Sql_cmd_load_table::validate_table_for_bulk_load(
 */
 bool Sql_cmd_load_table::execute_bulk(THD *thd) {
   DBUG_TRACE;
+
+  if (m_opt_partitions != nullptr && m_file_count > 1 &&
+      m_opt_partitions->mode() != Load_data_partition_mode::NAME_WITH_FILES) {
+    my_error(ER_WRONG_USAGE, MYF(0), "LOAD DATA with BULK Algorithm",
+             "PARTITION without FILES range mapping");
+    return true;
+  }
 
   if (check_bulk_load_parameters(thd)) {
     return true;
@@ -398,9 +847,9 @@ bool Sql_cmd_load_table::execute_bulk(THD *thd) {
 
   Table_ref *table_ref = thd->lex->query_tables;
 
+  uint counter;
   // Acquire MDL lock on table, BACKUP_LOCK and GLOBAL lock objects.
-  if (lock_table_names(thd, table_ref, nullptr,
-                       thd->variables.lock_wait_timeout, 0)) {
+  if (open_tables(thd, &table_ref, &counter, 0)) {
     return true;
   }
 
@@ -424,91 +873,34 @@ bool Sql_cmd_load_table::execute_bulk(THD *thd) {
     return true;
   }
 
-  uint counter;
-  if (open_tables(thd, &table_ref, &counter, MYSQL_OPEN_HAS_MDL_LOCK)) {
-    return true;
-  }
-
   handlerton *hton = nullptr;
   if (validate_table_for_bulk_load(thd, table_ref, table_def, &hton)) {
     return true;
   }
 
-  /*
-    We need to close the table and reset the table_ref so that it can be used
-    to re-open the table after truncate.
-  */
-  close_thread_tables(thd);
-  tdc_remove_table(thd, TDC_RT_REMOVE_ALL, table_ref->db, table_ref->table_name,
-                   false);
-  table_ref->table = nullptr;
+  if (m_opt_partitions != nullptr && table_ref->table->part_info != nullptr) {
+    partition_info *part_info = table_ref->table->part_info;
+    for (const auto *partition : m_opt_partitions->partitions()) {
+      uint32 part_id = NOT_A_PARTITION_ID;
+      partition_element *part_elem =
+          part_info->get_part_elem(partition->name().str, &part_id);
 
-  bool success = false;
-  // Actions needed to cleanup before leaving scope.
-  auto cleanup_guard = create_scope_guard([&]() {
-    THD_STAGE_INFO(thd, stage_end);
-    close_thread_tables(thd);
-    // End transaction
-    if (success) {
-      success = !(trans_commit_stmt(thd) || trans_commit_implicit(thd));
-    }
-    if (!success) {
-      trans_rollback_stmt(thd);
-      trans_rollback_implicit(thd);
-      tdc_remove_table(thd, TDC_RT_REMOVE_ALL, table_ref->db,
-                       table_ref->table_name, false);
-    }
-    // Post DDL action for truncate. */
-    if (hton != nullptr && hton->post_ddl) {
-      hton->post_ddl(thd);
-    }
-  });
+      if (part_elem == nullptr) {
+        my_error(ER_UNKNOWN_PARTITION, MYF(0), partition->name().str,
+                 table_ref->alias);
+        return true;
+      }
 
-  /*
-    We start bulk ingestion by truncating the table. We then continue the same
-    transaction loading data and finishing with a commit or rollback.
-    1. At this point the table is validated to not have any user data. It is
-       thus safe to truncate.
-    2. Truncate command creates a new space for the data to be loaded and the
-       atomicity guarantee is provided by the truncate DDL log.
-       a. Commit (Success case): Old tablespace is removed and we have the new
-          one loaded with user data. The new space id is committed in DD SE
-          private data.
-       b. Rollback (Unsuccessful case): New tablespace with partially loaded
-          data is removed and old tablespace remains. Rollback brings back the
-          old tablespace ID in DD SE private data. Cached objects are removed.
-  */
-  if (truncate_table_for_bulk_load(thd, table_ref, table_def)) {
-    my_error(ER_INTERNAL_ERROR, MYF(0), "BULK LOAD: Truncate failed");
-    return true;
+      if (part_info->is_sub_partitioned() &&
+          part_elem->subpartitions.elements > 0) {
+        my_error(
+            ER_LOAD_BULK_DATA_FAILED, MYF(0), partition->name().str,
+            "BULK LOAD requires leaf subpartition names in PARTITION clause");
+        return true;
+      }
+    }
   }
 
-  /*
-    Open the table after truncate. Here we open the destination table, on which
-    we already have an exclusive metadata lock.
-  */
-  if (open_tables(thd, &table_ref, &counter, MYSQL_OPEN_HAS_MDL_LOCK)) {
-    return true;
-  }
-
-  size_t affected_rows = 0;
-  if (!bulk_driver_service(thd, table_ref->table, affected_rows)) {
-    return true;
-  }
-
-  success = true;
-  char ok_message[512];
-  snprintf(
-      ok_message, sizeof(ok_message), ER_THD(thd, ER_LOAD_INFO),
-      static_cast<long>(affected_rows), 0L, 0L,
-      static_cast<long>(thd->get_stmt_da()->current_statement_cond_count()));
-
-  my_ok(thd, affected_rows, 0LL, ok_message);
-  return false;
-}
-
-bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *table,
-                                             size_t &affected_rows) {
   Bulk_source src = Bulk_source::LOCAL;
 
   switch (m_bulk_source) {
@@ -525,27 +917,6 @@ bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *table,
       break;
   }
 
-  std::string lowercase(m_compression_algorithm_string.str,
-                        m_compression_algorithm_string.length);
-
-  std::transform(lowercase.begin(), lowercase.end(), lowercase.begin(),
-                 ::tolower);
-  Bulk_compression_algorithm compression_algorithm =
-      Bulk_compression_algorithm::NONE;
-  if (m_compression_algorithm_string.length == 0) {
-    compression_algorithm = Bulk_compression_algorithm::NONE;
-  } else if (lowercase == "zstd") {
-    compression_algorithm = Bulk_compression_algorithm::ZSTD;
-  } else {
-    std::stringstream ss;
-    ss << "Invalid compression algorithm: "
-       << std::string(m_compression_algorithm_string.str,
-                      m_compression_algorithm_string.length);
-    my_error(ER_WRONG_USAGE, MYF(0), "LOAD DATA with BULK Algorithm",
-             ss.str().c_str());
-    return false;
-  }
-
   std::string file_name_arg(m_exchange.file_name);
 
   Bulk_load_file_info info(src, file_name_arg, m_file_count);
@@ -555,6 +926,23 @@ bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *table,
     if (!info.parse(error)) {
       my_error(ER_BULK_PARSER_ERROR, MYF(0), error.c_str());
       return false;
+    }
+  }
+
+  if (m_opt_partitions != nullptr && !m_opt_partitions->partitions().empty()) {
+    info.m_partitions.clear();
+    for (const auto *partition : m_opt_partitions->partitions()) {
+      std::vector<int> file_indexes;
+      if (m_opt_partitions->mode() ==
+          Load_data_partition_mode::NAME_WITH_FILES) {
+        const auto &files_range = partition->files_range();
+        assert(files_range.has_value());
+        for (ulong file_index = files_range->first;
+             file_index <= files_range->second; ++file_index) {
+          file_indexes.push_back(static_cast<int>(file_index));
+        }
+      }
+      info.m_partitions.emplace(partition->name().str, std::move(file_indexes));
     }
   }
 
@@ -586,6 +974,240 @@ bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *table,
     }
   }
 
+  Table_ref new_table_ref{};
+
+  std::string original_name = table_ref->table_name;
+  std::string temp_name{};
+  std::string schema_name(table_ref->table->s->db.str,
+                          table_ref->table->s->db.length);
+  Disable_binlog_guard disable_binlog(thd);
+
+  bool success = false;
+  // Actions needed to cleanup before leaving scope.
+  auto cleanup_guard = create_scope_guard([&]() {
+    THD_STAGE_INFO(thd, stage_end);
+    close_thread_tables(thd);
+    // End transaction
+    if (success) {
+      success = !(trans_commit_stmt(thd) || trans_commit_implicit(thd));
+    }
+    if (!success) {
+      trans_rollback_stmt(thd);
+      trans_rollback_implicit(thd);
+    }
+    tdc_remove_table(thd, TDC_RT_REMOVE_ALL, table_ref->db,
+                     table_ref->table_name, false);
+    if (m_non_empty_table && !info.m_is_dryrun) {
+      if (new_table_ref.db != nullptr && new_table_ref.table_name != nullptr) {
+        tdc_remove_table(thd, TDC_RT_REMOVE_ALL, new_table_ref.db,
+                         new_table_ref.table_name, false);
+      }
+    }
+
+    // Post DDL action for truncate (and rename, create and remove tables during
+    // incremental bulk load). */
+    if (hton != nullptr && hton->post_ddl) {
+      hton->post_ddl(thd);
+    }
+  });
+
+  ulonglong auto_increment_value = 0;
+  if (table_ref->table->found_next_number_field) {
+    HA_CREATE_INFO create_info;
+    table_ref->table->file->update_create_info(&create_info);
+    auto_increment_value = create_info.auto_increment_value;
+  }
+
+  if (!table_ref->table->file->is_table_empty()) {
+    m_non_empty_table = true;
+  }
+
+  if (m_non_empty_table && table_ref->table->s->foreign_keys > 0) {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+             "BULK LOAD: Non-empty table with foreign keys");
+    success = false;
+    return false;
+  }
+
+  if (m_non_empty_table && !info.m_is_dryrun) {
+    if (duplicate_table_for_bulk_load(thd, temp_name, schema_name,
+                                      &new_table_ref)) {
+      my_error(ER_INTERNAL_ERROR, MYF(0), "BULK LOAD: Duplicate table failed");
+      success = false;
+      return false;
+    }
+  }
+
+  /*
+    We need to close the table and reset the table_ref so that it can be
+    used to re-open the table after truncate.
+  */
+  close_thread_tables(thd);
+  tdc_remove_table(thd, TDC_RT_REMOVE_ALL, table_ref->db, table_ref->table_name,
+                   false);
+  table_ref->table = nullptr;
+
+  if (m_non_empty_table && !info.m_is_dryrun) {
+    tdc_remove_table(thd, TDC_RT_REMOVE_ALL, new_table_ref.db,
+                     new_table_ref.table_name, false);
+    new_table_ref.table = nullptr;
+  }
+
+  /*
+    We start bulk ingestion by truncating the table. We then continue the same
+    transaction loading data and finishing with a commit or rollback.
+    1. At this point the table is validated to not have any user data. It is
+       thus safe to truncate.
+    2. Truncate command creates a new space for the data to be loaded and the
+       atomicity guarantee is provided by the truncate DDL log.
+       a. Commit (Success case): Old tablespace is removed and we have the new
+          one loaded with user data. The new space id is committed in DD SE
+          private data.
+       b. Rollback (Unsuccessful case): New tablespace with partially loaded
+          data is removed and old tablespace remains. Rollback brings back the
+          old tablespace ID in DD SE private data. Cached objects are removed.
+  */
+  if (!m_non_empty_table &&
+      truncate_table_for_bulk_load(thd, table_ref, table_def)) {
+    my_error(ER_INTERNAL_ERROR, MYF(0), "BULK LOAD: Truncate failed");
+    success = false;
+    return true;
+  }
+
+  size_t affected_rows = 0;
+  const bool partitioned_load = !info.m_partitions.empty();
+  const bool has_duplicate_table = m_non_empty_table && !info.m_is_dryrun;
+
+  if (partitioned_load) {
+    for (const auto &p : info.m_partitions) {
+      if (run_bulk_driver_for_target(thd, table_ref, &new_table_ref,
+                                     has_duplicate_table, &p.first, info, src,
+                                     affected_rows)) {
+        success = false;
+        return true;
+      }
+    }
+  } else {
+    if (run_bulk_driver_for_target(thd, table_ref, &new_table_ref,
+                                   has_duplicate_table, nullptr, info, src,
+                                   affected_rows)) {
+      success = false;
+      return true;
+    }
+  }
+
+  Table_ref *const bulk_loaded_table_ref =
+      has_duplicate_table ? &new_table_ref : table_ref;
+  bulk_loaded_table_ref->partition_names = nullptr;
+  Open_table_context bulk_loaded_ot_ctx(thd, MYSQL_OPEN_REOPEN);
+  if (open_table(thd, bulk_loaded_table_ref, &bulk_loaded_ot_ctx)) {
+    my_error(ER_INTERNAL_ERROR, MYF(0), "BULK LOAD: open_table failed");
+    success = false;
+    return true;
+  }
+
+  TABLE *const bulk_loaded_table = bulk_loaded_table_ref->table;
+
+  if (!m_non_empty_table && auto_increment_value != 0 &&
+      bulk_loaded_table->file->bulk_load_preserve_auto_increment(
+          auto_increment_value) != 0) {
+    my_error(ER_INTERNAL_ERROR, MYF(0),
+             "BULK LOAD: Failed to preserve AUTO_INCREMENT value");
+    success = false;
+    return true;
+  }
+
+  if (validate_check_constraints_for_bulk_load(thd, bulk_loaded_table)) {
+    return true;
+  }
+
+  const bool no_fk_check =
+      thd->variables.option_bits & OPTION_NO_FOREIGN_KEY_CHECKS;
+
+  table_ref->partition_names = nullptr;
+  if (table_ref->table == nullptr) {
+    Open_table_context ot_ctx(thd, MYSQL_OPEN_REOPEN);
+    if (open_table(thd, table_ref, &ot_ctx)) {
+      my_error(ER_INTERNAL_ERROR, MYF(0), "BULK LOAD: open_table failed");
+      success = false;
+      return true;
+    }
+  }
+
+  if (table_ref->table->s->foreign_keys > 0 && !no_fk_check) {
+    auto *share = table_ref->table->s;
+    for (TABLE_SHARE_FOREIGN_KEY_INFO *fk = share->foreign_key;
+         fk < share->foreign_key + share->foreign_keys; ++fk) {
+      Table_ref fk_table(fk->referenced_table_db.str,
+                         fk->referenced_table_db.length,
+                         fk->referenced_table_name.str,
+                         fk->referenced_table_name.length, TL_WRITE);
+
+      if (lock_table_names(thd, &fk_table, nullptr,
+                           thd->variables.lock_wait_timeout, 0)) {
+        return true;
+      }
+    }
+
+    if (bulk_loaded_table->file->ha_check_foreign_constraints(thd,
+                                                              m_concurrency)) {
+      /* Foreign key constraint check failed. */
+      my_error(ER_BULK_LOADER_COMPONENT_ERROR, MYF(0),
+               "Foreign key check failed");
+      return true;
+    }
+  }
+
+  if (m_non_empty_table && !info.m_is_dryrun) {
+    auto final_temp_name =
+        table_ref->table->file->bulk_load_generate_temporary_table_name();
+
+    if (replace_table_for_bulk_load(thd, hton, table_ref, schema_name,
+                                    original_name, temp_name,
+                                    final_temp_name)) {
+      success = false;
+      return true;
+    }
+  }
+
+  success = true;
+  char ok_message[512];
+  snprintf(
+      ok_message, sizeof(ok_message), ER_THD(thd, ER_LOAD_INFO),
+      static_cast<long>(affected_rows), 0L, 0L,
+      static_cast<long>(thd->get_stmt_da()->current_statement_cond_count()));
+
+  my_ok(thd, affected_rows, 0LL, ok_message);
+
+  return false;
+}
+
+bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *sql_table,
+                                             const TABLE *duplicate_table,
+                                             const Bulk_load_file_info &info,
+                                             Bulk_source src,
+                                             size_t &affected_rows) {
+  std::string lowercase(m_compression_algorithm_string.str,
+                        m_compression_algorithm_string.length);
+
+  std::transform(lowercase.begin(), lowercase.end(), lowercase.begin(),
+                 ::tolower);
+  Bulk_compression_algorithm compression_algorithm =
+      Bulk_compression_algorithm::NONE;
+  if (m_compression_algorithm_string.length == 0) {
+    compression_algorithm = Bulk_compression_algorithm::NONE;
+  } else if (lowercase == "zstd") {
+    compression_algorithm = Bulk_compression_algorithm::ZSTD;
+  } else {
+    std::stringstream ss;
+    ss << "Invalid compression algorithm: "
+       << std::string(m_compression_algorithm_string.str,
+                      m_compression_algorithm_string.length);
+    my_error(ER_WRONG_USAGE, MYF(0), "LOAD DATA with BULK Algorithm",
+             ss.str().c_str());
+    return false;
+  }
+
   my_h_service svc = nullptr;
 
   if (srv_registry->acquire("bulk_load_driver", &svc)) {
@@ -593,18 +1215,31 @@ bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *table,
     return false;
   }
 
+  DEBUG_SYNC(thd, "bulk_load_inuse");
+
   auto load_driver = reinterpret_cast<SERVICE_TYPE(bulk_load_driver) *>(svc);
 
   auto load_handle = load_driver->create_bulk_loader(
-      thd, thd->thread_id(), table, src,
-      m_exchange.cs ? m_exchange.cs : thd->variables.collation_database);
+      thd, thd->thread_id(), sql_table, duplicate_table, src,
+      (m_exchange.file_info.cs != nullptr) ? m_exchange.file_info.cs
+                                           : thd->variables.collation_database,
+      info);
 
   /* Set schema, table, file name string options. */
-  std::string schema_name(table->s->db.str, table->s->db.length);
+  std::string schema_name(sql_table->s->db.str, sql_table->s->db.length);
   load_driver->set_string(load_handle, Bulk_string::SCHEMA_NAME, schema_name);
 
-  std::string table_name(table->s->table_name.str, table->s->table_name.length);
-  load_driver->set_string(load_handle, Bulk_string::TABLE_NAME, table_name);
+  std::string original_table_name(sql_table->s->table_name.str,
+                                  sql_table->s->table_name.length);
+  load_driver->set_string(load_handle, Bulk_string::SQL_TABLE_NAME,
+                          original_table_name);
+
+  if (duplicate_table != nullptr) {
+    std::string duplicate_table_name{duplicate_table->s->table_name.str,
+                                     duplicate_table->s->table_name.length};
+    load_driver->set_string(load_handle, Bulk_string::DUPLICATE_TABLE_NAME,
+                            duplicate_table_name);
+  }
 
   load_driver->set_string(load_handle, Bulk_string::FILE_PREFIX,
                           info.m_file_prefix);
@@ -633,6 +1268,10 @@ bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *table,
   /* Set boolean options. */
   load_driver->set_condition(load_handle, Bulk_condition::ORDERED_DATA,
                              m_ordered_data);
+
+  /* Set boolean options. */
+  load_driver->set_condition(load_handle, Bulk_condition::NON_EMPTY_TABLE,
+                             m_non_empty_table);
   load_driver->set_condition(load_handle, Bulk_condition::OPTIONAL_ENCLOSE,
                              m_exchange.field.opt_enclosed);
   load_driver->set_condition(load_handle, Bulk_condition::DRYRUN,
@@ -646,7 +1285,7 @@ bool Sql_cmd_load_table::bulk_driver_service(THD *thd, const TABLE *table,
   load_driver->set_size(load_handle, Bulk_size::COUNT_ROW_SKIP,
                         m_exchange.skip_lines);
   load_driver->set_size(load_handle, Bulk_size::COUNT_COLUMNS,
-                        table->s->fields);
+                        sql_table->s->fields);
   load_driver->set_size(load_handle, Bulk_size::MEMORY, m_memory_size);
 
   /* Set escape and enclosing character options */
@@ -745,6 +1384,11 @@ bool Sql_cmd_load_table::execute_inner(THD *thd,
           table_list->updatable_base_table()
           : nullptr;
 
+  if (table_list->is_json_duality_view()) {
+    my_error(ER_JDV_CANNOT_BE_USED_WITH, MYF(0), table_list->alias, "LOAD");
+    return true;
+  }
+
   if (insert_table_ref == nullptr ||
       check_key_in_view(thd, table_list, insert_table_ref)) {
     my_error(ER_NON_UPDATABLE_TABLE, MYF(0), table_list->alias, "LOAD");
@@ -787,6 +1431,8 @@ bool Sql_cmd_load_table::execute_inner(THD *thd,
       (table_list->lock_descriptor().type == TL_WRITE_CONCURRENT_INSERT);
 
   if (m_opt_fields_or_vars.empty()) {
+    // Column list is omitted, create a list consisting of all columns in table
+
     Field_iterator_table_ref field_iterator;
     field_iterator.set(table_list);
     for (; !field_iterator.end_of_fields(); field_iterator.next()) {
@@ -795,8 +1441,8 @@ bool Sql_cmd_load_table::execute_inner(THD *thd,
           field_iterator.field()->is_hidden())
         continue;
 
-      Item *item;
-      if (!(item = field_iterator.create_item(thd))) return true;
+      Item *item = field_iterator.create_item(thd);
+      if (item == nullptr) return true;
 
       if (item->field_for_view_update() == nullptr) {
         my_error(ER_NONUPDATEABLE_COLUMN, MYF(0), item->item_name.ptr());
@@ -805,87 +1451,96 @@ bool Sql_cmd_load_table::execute_inner(THD *thd,
       m_opt_fields_or_vars.push_back(item->real_item());
     }
     bitmap_set_all(table->write_set);
-    /*
-      Let us also prepare SET clause, although it is probably empty
-      in this case.
-    */
-    if (setup_fields(thd, /*want_privilege=*/INSERT_ACL,
-                     /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
-                     /*column_update=*/true, /*typed_items=*/nullptr,
-                     &m_opt_set_fields, Ref_item_array()) ||
-        setup_fields(thd, /*want_privilege=*/SELECT_ACL,
-                     /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
-                     /*column_update=*/false, /*typed_items=*/nullptr,
-                     &m_opt_set_exprs, Ref_item_array()))
-      return true;
-  } else {  // Part field list
-    /*
-      Because m_opt_fields_or_vars may contain user variables,
-      pass false for column_update in first call below.
-    */
-    if (setup_fields(thd, /*want_privilege=*/INSERT_ACL,
-                     /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
-                     /*column_update=*/false, /*typed_items=*/nullptr,
-                     &m_opt_fields_or_vars, Ref_item_array()) ||
-        setup_fields(thd, /*want_privilege=*/INSERT_ACL,
-                     /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
-                     /*column_update=*/true, /*typed_items=*/nullptr,
-                     &m_opt_set_fields, Ref_item_array()))
-      return true;
+  }
 
-    /*
-      Special updatability test is needed because m_opt_fields_or_vars may
-      contain a mix of column references and user variables.
-    */
-    for (Item *item : m_opt_fields_or_vars) {
-      if ((item->type() == Item::FIELD_ITEM ||
-           item->type() == Item::REF_ITEM) &&
-          item->field_for_view_update() == nullptr) {
-        my_error(ER_NONUPDATEABLE_COLUMN, MYF(0), item->item_name.ptr());
+  // Create a list of all fields that will be assigned values
+  mem_root_deque<Item *> set_fields(thd->mem_root);
+
+  // .. and a list of variables that will be assigned values
+  mem_root_deque<Item *> set_vars(thd->mem_root);
+
+  for (Item *item : m_opt_fields_or_vars) {
+    if (item->type() == Item::FIELD_ITEM || item->type() == Item::REF_ITEM) {
+      if (set_fields.push_back(item)) {
         return true;
       }
-      if (item->type() == Item::STRING_ITEM) {
-        /*
-          This item represents a user variable. Create a new item with the
-          same name that can be added to LEX::set_var_list. This ensures
-          that corresponding Item_func_get_user_var items are resolved as
-          non-const items.
-        */
-        Item_func_set_user_var *user_var =
-            new (thd->mem_root) Item_func_set_user_var(item->item_name, item);
-        if (user_var == nullptr) return true;
-        thd->lex->set_var_list.push_back(user_var);
+    } else if (item->type() == Item::STRING_ITEM) {
+      if (set_vars.push_back(item)) {
+        return true;
       }
+      /*
+        This item represents a user variable. Create a new item with the
+        same name that can be added to LEX::set_var_list. This ensures
+        that corresponding Item_func_get_user_var items are resolved as
+        non-const items.
+      */
+      Item_func_set_user_var *user_var =
+          new (thd->mem_root) Item_func_set_user_var(item->item_name, item);
+      if (user_var == nullptr) return true;
+      thd->lex->set_var_list.push_back(user_var);
     }
-
-    // Consider the following table:
-    //
-    //   CREATE TABLE t1 (x DOUBLE, y DOUBLE, g POINT SRID 4326 NOT NULL);
-    //
-    // If the user wants to load a file which only contains two values (x and y
-    // coordinates), it is possible to do it by executing the following
-    // statement:
-    //
-    //  LOAD DATA INFILE 'data' (@x, @y)
-    //    SET x = @x, y = @y, g = ST_SRID(POINT(@x, @y));
-    //
-    // However, the columns that are specified in the SET clause are only marked
-    // in the write set, and not in fields_set_during_insert. The latter is the
-    // bitmap used during check_that_all_fields_are_given_values(), so we need
-    // to copy the bits from the write set over to said bitmap. If not, the
-    // server will return an error saying that column 'g' doesn't have a default
-    // value.
-    bitmap_union(table->fields_set_during_insert, table->write_set);
-
-    if (check_that_all_fields_are_given_values(thd, table, table_list))
-      return true;
-    /* Fix the expressions in SET clause */
-    if (setup_fields(thd, /*want_privilege=*/SELECT_ACL,
-                     /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
-                     /*column_update=*/false, /*typed_items=*/nullptr,
-                     &m_opt_set_exprs, Ref_item_array()))
-      return true;
   }
+  // Add fields from "m_opt_set_fields"
+  for (Item *item : m_opt_set_fields) {
+    assert(item->type() == Item::FIELD_ITEM || item->type() == Item::REF_ITEM);
+    if (set_fields.push_back(item)) {
+      return true;
+    }
+  }
+
+  // Prepare list of columns for insertion
+  if (setup_fields(thd, /*want_privilege=*/INSERT_ACL, /*allow_sum_func=*/false,
+                   /*split_sum_funcs=*/false, /*column_update=*/true,
+                   /*typed_items=*/nullptr, &set_fields, Ref_item_array())) {
+    return true;
+  }
+
+  // Prepare list of set variables (arguments are mostly irrelevant)
+  if (setup_fields(thd, /*want_privilege=*/SELECT_ACL, /*allow_sum_func=*/false,
+                   /*split_sum_funcs=*/false, /*column_update=*/false,
+                   /*typed_items=*/nullptr, &set_vars, Ref_item_array())) {
+    return true;
+  }
+  // Prepare the expressions in the SET clause
+  if (setup_fields(thd, /*want_privilege=*/SELECT_ACL, /*allow_sum_func=*/false,
+                   /*split_sum_funcs=*/false, /*column_update=*/false,
+                   /*typed_items=*/nullptr, &m_opt_set_exprs,
+                   Ref_item_array())) {
+    return true;
+  }
+
+  // Resolving may have replaced item pointers, copy them back
+  auto transformed = set_fields.begin();
+  for (auto it = m_opt_fields_or_vars.begin(); it != m_opt_fields_or_vars.end();
+       ++it) {
+    if ((*it)->type() == Item::FIELD_ITEM || (*it)->type() == Item::REF_ITEM) {
+      *it = *transformed++;
+    }
+  }
+  for (auto it = m_opt_set_fields.begin(); it != m_opt_set_fields.end(); it++) {
+    *it = *transformed++;
+  }
+
+  // Consider the following table:
+  //
+  //   CREATE TABLE t1 (x DOUBLE, y DOUBLE, g POINT SRID 4326 NOT NULL);
+  //
+  // If the user wants to load a file which only contains two values (x and y
+  // coordinates), it is possible to do it by executing the following statement:
+  //
+  //  LOAD DATA INFILE 'data' (@x, @y)
+  //    SET x = @x, y = @y, g = ST_SRID(POINT(@x, @y));
+  //
+  // However, the columns that are specified in the SET clause are only marked
+  // in the write set, and not in fields_set_during_insert. The latter is the
+  // bitmap used during check_that_all_fields_are_given_values(), so we need
+  // to copy the bits from the write set over to said bitmap. If not, the
+  // server will return an error saying that column 'g' doesn't have a default
+  // value.
+
+  bitmap_union(table->fields_set_during_insert, table->write_set);
+  if (check_that_all_fields_are_given_values(thd, table, table_list))
+    return true;
 
   const int escape_char =
       (escaped->length() &&
@@ -1008,7 +1663,8 @@ bool Sql_cmd_load_table::execute_inner(THD *thd,
 
   READ_INFO read_info(
       file, tot_length,
-      m_exchange.cs ? m_exchange.cs : thd->variables.collation_database,
+      (m_exchange.file_info.cs != nullptr) ? m_exchange.file_info.cs
+                                           : thd->variables.collation_database,
       *field_term, *m_exchange.line.line_start, *m_exchange.line.line_term,
       *enclosed, info.escape_char, m_is_local_file, is_fifo);
   if (read_info.error) {
@@ -1027,8 +1683,8 @@ bool Sql_cmd_load_table::execute_inner(THD *thd,
   thd->check_for_truncated_fields = CHECK_FIELD_WARN;
   thd->num_truncated_fields = 0L;
   /* Skip lines if there is a line terminator */
-  if (m_exchange.line.line_term->length() &&
-      m_exchange.filetype != FILETYPE_XML) {
+  if (m_exchange.line.line_term->length() != 0 &&
+      m_exchange.file_info.filetype != FILETYPE_XML) {
     /* m_exchange.skip_lines needs to be preserved for logging */
     while (skip_lines > 0) {
       skip_lines--;
@@ -1047,7 +1703,7 @@ bool Sql_cmd_load_table::execute_inner(THD *thd,
       table->file->ha_start_bulk_insert((ha_rows)0);
     table->copy_blobs = true;
 
-    if (m_exchange.filetype == FILETYPE_XML) /* load xml */
+    if (m_exchange.file_info.filetype == FILETYPE_XML) /* load xml */
       error =
           read_xml_field(thd, info, insert_table_ref, read_info, skip_lines);
     else if (!field_term->length() && !enclosed->length())
@@ -1358,6 +2014,15 @@ bool Sql_cmd_load_table::read_fixed_length(THD *thd, COPY_INFO &info,
       goto continue_loop;
     }
 
+    if (use_sql_fk_checks_for_table(thd, table)) {
+      if (check_all_parent_fk_ref(thd, table, enum_fk_dml_type::FK_INSERT)) {
+        if (thd->is_error()) return true;
+        // continue when IGNORE clause is used.
+        read_info.next_line();
+        goto continue_loop;
+      }
+    }
+
     err = write_record(thd, table, &info, nullptr);
     if (err) return true;
 
@@ -1583,6 +2248,15 @@ bool Sql_cmd_load_table::read_sep_field(THD *thd, COPY_INFO &info,
       goto continue_loop;
     }
 
+    if (use_sql_fk_checks_for_table(thd, table)) {
+      if (check_all_parent_fk_ref(thd, table, enum_fk_dml_type::FK_INSERT)) {
+        if (thd->is_error()) return true;
+        // continue when IGNORE clause is used.
+        read_info.next_line();
+        goto continue_loop;
+      }
+    }
+
     err = write_record(thd, table, &info, nullptr);
     if (err) return true;
     /*
@@ -1762,6 +2436,14 @@ bool Sql_cmd_load_table::read_xml_field(THD *thd, COPY_INFO &info,
       if (thd->is_error()) return true;
       // continue when IGNORE clause is used.
       goto continue_loop;
+    }
+
+    if (use_sql_fk_checks_for_table(thd, table)) {
+      if (check_all_parent_fk_ref(thd, table, enum_fk_dml_type::FK_INSERT)) {
+        if (thd->is_error()) return true;
+        // continue when IGNORE clause is used.
+        goto continue_loop;
+      }
     }
 
     if (write_record(thd, table, &info, nullptr)) return true;
@@ -2599,12 +3281,21 @@ found_eof:
   return true;
 }
 
+/** Check if the given string is made up of whitespace characters only.
+@param[in]  s   the input string to be checked
+@return true iff s is made up of whitespace characters */
+static inline bool is_whitespace(const std::string &s) {
+  return s.empty() || std::find_if(s.begin(), s.end(), [](unsigned char c) {
+                        return !std::isspace(c);
+                      }) == s.end();
+}
+
 bool Sql_cmd_load_table::execute(THD *thd) {
   LEX *const lex = thd->lex;
   bool need_file_acl = false;
 
   if (m_is_bulk_operation) {
-    if (m_exchange.filetype == FILETYPE_XML) {
+    if (m_exchange.file_info.filetype == FILETYPE_XML) {
       my_error(ER_WRONG_USAGE, MYF(0), "LOAD XML", "BULK Algorithm");
       return true;
     }
@@ -2639,6 +3330,12 @@ bool Sql_cmd_load_table::execute(THD *thd) {
                "IGNORE clause");
       return true;
     }
+    if (is_whitespace(m_exchange.file_name)) {
+      my_error(ER_WRONG_USAGE, MYF(0), "LOAD DATA with BULK Algorithm",
+               "filename is empty/has only whitespace characters.");
+      return true;
+    }
+
     /* We need FILE_ACL only if the data source files are in server. */
     need_file_acl = (m_bulk_source == LOAD_SOURCE_FILE);
 
@@ -2650,7 +3347,7 @@ bool Sql_cmd_load_table::execute(THD *thd) {
     }
     if (m_bulk_source == LOAD_SOURCE_URL) {
       my_error(ER_WRONG_USAGE, MYF(0), "LOAD DATA without BULK Algorithm",
-               "URL source");
+               "URI/URL source");
       return true;
     }
     if (m_compression_algorithm_string.length != 0) {

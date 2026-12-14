@@ -27,8 +27,7 @@
 
 #include <utility>
 
-namespace http {
-namespace client {
+namespace http::client {
 
 using IOBuffer = Request::IOBuffer;
 using MethodType = Request::MethodType;
@@ -36,6 +35,11 @@ using Headers = Request::Headers;
 using StatusType = Request::StatusType;
 using Uri = Request::Uri;
 using ConnectionInterface = Request::ConnectionInterface;
+
+Request::Request(const Uri &uri, MethodType method)
+    : holder_{std::make_unique<Holder>(uri, method)} {}
+
+Request::Request() : Request(Uri{"/"}, http::base::method::Get) {}
 
 Request::Request(Request &&other) : holder_{std::move(other.holder_)} {}
 
@@ -75,5 +79,4 @@ void Request::set_uri(Uri &&uri) { holder_->uri = std::move(uri); }
 
 void Request::set_uri(const Uri &uri) { holder_->uri = uri; }
 
-}  // namespace client
-}  // namespace http
+}  // namespace http::client

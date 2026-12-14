@@ -139,8 +139,7 @@ introduced where a call to log_free_check() is bypassed. */
     err = btr_cur_optimistic_update(BTR_NO_LOCKING_FLAG | BTR_NO_UNDO_LOG_FLAG |
                                         BTR_KEEP_SYS_FLAG | BTR_KEEP_POS_FLAG,
                                     btr_cur, offsets, offsets_heap,
-                                    node->update, node->cmpl_info, thr,
-                                    thr_get_trx(thr)->id, mtr);
+                                    node->update, node->cmpl_info, thr, mtr);
   } else {
     big_rec_t *dummy_big_rec;
 
@@ -148,7 +147,7 @@ introduced where a call to log_free_check() is bypassed. */
         BTR_NO_LOCKING_FLAG | BTR_NO_UNDO_LOG_FLAG | BTR_KEEP_SYS_FLAG |
             BTR_KEEP_POS_FLAG,
         btr_cur, offsets, offsets_heap, heap, &dummy_big_rec, node->update,
-        node->cmpl_info, thr, thr_get_trx(thr)->id, node->undo_no, mtr, pcur);
+        node->cmpl_info, thr, node->undo_no, mtr, pcur);
 
     const rec_t *rec = btr_cur_get_rec(btr_cur);
     ut_a(!dummy_big_rec || materialize_instant_default(btr_cur->index, rec));
@@ -566,10 +565,11 @@ func_exit_no_pcur:
   return (err);
 }
 
-/** Delete unmarks a secondary index entry which must be found. It might not be
- delete-marked at the moment, but it does not harm to unmark it anyway. We also
- need to update the fields of the secondary index record if we updated its
- fields but alphabetically they stayed the same, e.g., 'abc' -> 'aBc'.
+/** Delete unmarks a secondary index entry if found, otherwise inserts.
+ It might not be delete-marked at the moment, but it does not harm to
+ unmark it anyway. We also need to update the fields of the secondary
+ index record if we updated its fields but alphabetically they stayed
+ the same, e.g., 'abc' -> 'aBc'.
  @retval DB_SUCCESS on success
  @retval DB_FAIL if BTR_MODIFY_TREE should be tried
  @retval DB_OUT_OF_FILE_SPACE when running out of tablespace
@@ -679,8 +679,9 @@ try_again:
             << " at: " << rec_index_print(btr_cur_get_rec(btr_cur), index);
       }
 
-      if (btr_cur->up_match >= dict_index_get_n_unique(index) ||
-          btr_cur->low_match >= dict_index_get_n_unique(index)) {
+      if ((btr_cur->up_match >= dict_index_get_n_unique(index) ||
+           btr_cur->low_match >= dict_index_get_n_unique(index)) &&
+          (index->n_nullable == 0 || !dtuple_contains_null(entry))) {
         if (index->is_committed()) {
           ib::warn(ER_IB_MSG_1040) << "Record in index " << index->name
                                    << " was not found on rollback, and"
@@ -743,8 +744,7 @@ try_again:
 
         /* TODO: pass offsets, not &offsets */
         err = btr_cur_optimistic_update(flags, btr_cur, &offsets, &offsets_heap,
-                                        update, 0, thr, thr_get_trx(thr)->id,
-                                        &mtr);
+                                        update, 0, thr, &mtr);
         switch (err) {
           case DB_OVERFLOW:
           case DB_UNDERFLOW:
@@ -754,9 +754,9 @@ try_again:
             break;
         }
       } else {
-        err = btr_cur_pessimistic_update(
-            flags, btr_cur, &offsets, &offsets_heap, heap, &dummy_big_rec,
-            update, 0, thr, thr_get_trx(thr)->id, undo_no, &mtr);
+        err = btr_cur_pessimistic_update(flags, btr_cur, &offsets,
+                                         &offsets_heap, heap, &dummy_big_rec,
+                                         update, 0, thr, undo_no, &mtr);
         ut_a(!dummy_big_rec);
       }
 

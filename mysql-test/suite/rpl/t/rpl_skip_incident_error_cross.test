@@ -21,9 +21,12 @@
 # Test in this file is binlog format agnostic, thus no need
 # to rerun it for every format.
 --source include/have_binlog_format_row.inc
+--source include/not_rpl_gtid_only.inc
 --source include/force_myisam_default.inc
 --source include/have_myisam.inc
 --source include/have_debug.inc
+# CSA does not support GTID_MODE=OFF
+--source include/have_mta.inc
 --source include/rpl/init_source_replica.inc
 
 call mtr.add_suppression("Unsafe statement written to the binary log using statement format since BINLOG_FORMAT = STATEMENT");

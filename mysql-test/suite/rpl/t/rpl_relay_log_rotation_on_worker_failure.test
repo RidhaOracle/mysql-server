@@ -26,8 +26,9 @@
 
 --source include/have_debug.inc
 --source include/have_debug_sync.inc
+# This test is MTA-specific
+--source include/have_mta.inc
 --source include/have_binlog_format_row.inc
---source include/have_replica_parallel_workers.inc
 
 --echo
 --echo ##############################################################

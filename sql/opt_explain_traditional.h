@@ -71,6 +71,7 @@ class Explain_format_tree : public Explain_format {
   Explain_format_tree() = default;
 
   bool is_hierarchical() const override { return false; }
+  [[nodiscard]] bool is_tree() const override { return true; }
   bool send_headers(Query_result *) override {
     assert(false);
     return true;
@@ -92,7 +93,10 @@ class Explain_format_tree : public Explain_format {
     assert(false);
     return nullptr;
   }
-  bool is_iterator_based() const override { return true; }
+  bool is_iterator_based(THD *explain_thd [[maybe_unused]],
+                         const THD *query_thd [[maybe_unused]]) const override {
+    return true;
+  }
 
   /* Convert Json object to string */
   std::string ExplainJsonToString(Json_object *json) override;

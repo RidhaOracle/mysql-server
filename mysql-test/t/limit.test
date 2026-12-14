@@ -1,3 +1,5 @@
+--source include/elide_costs.inc
+
 # Test query expressions with LIMIT and/or OFFSET:
 
 CREATE TABLE t1(a INTEGER);
@@ -74,14 +76,17 @@ ORDER BY a LIMIT 8 OFFSET 1;
 SELECT * FROM t2
 LIMIT 8;
 
+--skip_if_hypergraph  # Append child order differs between optimizers; LIMIT without ORDER BY is nondeterministic.
 (SELECT * FROM t1 LIMIT 5 OFFSET 4) UNION ALL
 SELECT * FROM t2
 LIMIT 8 OFFSET 1;
 
+--skip_if_hypergraph  # Append child order differs between optimizers; LIMIT without ORDER BY is nondeterministic.
 (SELECT * FROM t1 ORDER BY a DESC LIMIT 5) UNION ALL
 SELECT * FROM t2
 LIMIT 8;
 
+--skip_if_hypergraph  # Append child order differs between optimizers; LIMIT without ORDER BY is nondeterministic.
 (SELECT * FROM t1 ORDER BY a DESC LIMIT 5 OFFSET 4) UNION ALL
 SELECT * FROM t2
 LIMIT 8 OFFSET 1;
@@ -138,14 +143,17 @@ ORDER BY a LIMIT 7 OFFSET 1;
 (SELECT * FROM t2 LIMIT 4)
 LIMIT 7;
 
+--skip_if_hypergraph  # Append child order differs between optimizers; LIMIT without ORDER BY is nondeterministic.
 (SELECT * FROM t1 LIMIT 5 OFFSET 4) UNION ALL
 (SELECT * FROM t2 LIMIT 4 OFFSET 2)
 LIMIT 7 OFFSET 1;
 
+--skip_if_hypergraph  # Append child order differs between optimizers; LIMIT without ORDER BY is nondeterministic.
 (SELECT * FROM t1 ORDER BY a DESC LIMIT 5) UNION ALL
 (SELECT * FROM t2 ORDER BY a DESC LIMIT 4)
 LIMIT 7;
 
+--skip_if_hypergraph  # Append child order differs between optimizers; LIMIT without ORDER BY is nondeterministic.
 (SELECT * FROM t1 ORDER BY a DESC LIMIT 5 OFFSET 4) UNION ALL
 (SELECT * FROM t2 ORDER BY a DESC LIMIT 4 OFFSET 2)
 LIMIT 7 OFFSET 1;
@@ -446,3 +454,20 @@ SET @@sql_select_limit=DEFAULT;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 DROP TABLE t1;
+
+--echo #
+--echo # Bug#37293822: Wrong result with OFFSET in table-less subquery
+--echo #
+
+SELECT (SELECT 1 LIMIT 10 OFFSET 1) AS res;
+SELECT (SELECT 1 LIMIT 0) AS res;
+SELECT (SELECT 1 LIMIT 10 OFFSET 0) AS res;
+SELECT (SELECT 1 LIMIT 1) AS res;
+
+PREPARE ps FROM 'SELECT (SELECT 1 LIMIT ? OFFSET ?) AS res';
+SET @zero = 0, @one = 1;
+EXECUTE ps USING @zero, @zero;
+EXECUTE ps USING @zero, @one;
+EXECUTE ps USING @one, @zero;
+EXECUTE ps USING @one, @one;
+DEALLOCATE PREPARE ps;

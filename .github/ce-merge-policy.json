@@ -5,12 +5,6 @@
     "9.7",
     "trunk"
   ],
-  "maintainers": [
-    "seemasundara",
-    "gopshank",
-    "RidhaOracle"
-  ],
-  "ci_mtr_test": "main.1st",
   "oca_label": "OCA Verified",
   "forbidden_paths": [
     "internal",
@@ -18,7 +12,6 @@
   ],
   "forbidden_metadata_patterns": [],
   "bot_user_id": 91072007,
-  "state_branch": "ce-merge-state",
   "ci_suites": {
     "8.4": {
       "replication": "binlog,binlog_gtid,binlog_nogtid,clone,federated,group_replication,rpl,rpl_gtid,rpl_nogtid",

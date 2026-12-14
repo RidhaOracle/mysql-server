@@ -174,18 +174,18 @@ EOF
 --source include/shutdown_mysqld.inc
 --remove_file $UPGRADE_HISTORY_FILE
 
---exec echo '{"file_format":"1","upgrade_history":[{"date":"2026-01-01 00:11:22","version":"8.4.10","maturity":"LTS"}]}' > $UPGRADE_HISTORY_FILE
+--exec echo '{"file_format":"1","upgrade_history":[{"date":"2026-01-01 00:11:22","version":"9.7.0","maturity":"LTS"}]}' > $UPGRADE_HISTORY_FILE
 --remove_file $DDIR/legacy_upgrade_history_file
 --copy_file $UPGRADE_HISTORY_FILE $DDIR/legacy_upgrade_history_file
 
-# Before restart: history contains one legacy entry for version 8.4.10.
+# Before restart: history contains one legacy entry for version 9.7.0.
 --exec echo "restart:$RESTART_ARGS " > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
 --source include/wait_until_connected_again.inc
 
 # After restart:
 # {
 #   "upgrade_history": [
-#     {"version": "8.4.10"},
+#     {"version": "9.7.0"},
 #     {"version": "<current>", "update_history": [{"version_with_update": "<current-full>"}]}
 #   ]
 # }
@@ -195,7 +195,7 @@ EOF
 # Define expected version inputs for assert_upgrade_history.inc.
 --let HISTORY_VERSION= `SELECT VERSION()`
 --let HISTORY_VERSION_WITH_UPDATE= `SELECT VERSION_WITH_UPDATE()`
---let EXPECT_LEGACY_PREVIOUS_VERSION=8.4.10
+--let EXPECT_LEGACY_PREVIOUS_VERSION=9.7.0
 --let EXPECT_UPGRADE_HISTORY_ENTRY_COUNT=2
 --let EXPECT_UPDATE_HISTORY_ENTRY_COUNT=1
 --source include/assert_upgrade_history.inc

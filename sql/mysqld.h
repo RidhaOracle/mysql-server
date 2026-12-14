@@ -26,48 +26,48 @@
 
 #include "my_config.h"
 
-#include <signal.h>
 #include <stdint.h>  // int32_t
-#include <sys/types.h>
 #include <time.h>
-#include <atomic>
 #include <string>
+#include <signal.h>
 #include <vector>
+#include <sys/types.h>
+#include <atomic>
 
 #include <mysql/components/minimal_chassis.h>
-#include <mysql/components/services/dynamic_loader_scheme_file.h>
-#include "lex_string.h"
-#include "my_command.h"
+#include "my_sys.h"         // MY_TMPDIR
 #include "my_compress.h"
-#include "my_getopt.h"
-#include "my_hostname.h"  // HOSTNAME_LENGTH
 #include "my_inttypes.h"
+#include "my_hostname.h"  // HOSTNAME_LENGTH
 #include "my_io.h"
+#include <mysql/components/services/dynamic_loader_scheme_file.h>
 #include "my_psi_config.h"
 #include "my_sharedlib.h"
-#include "my_sqlcommand.h"  // SQLCOM_END
-#include "my_sys.h"         // MY_TMPDIR
+#include "my_command.h"
 #include "my_thread.h"      // my_thread_attr_t
-#include "mysql/components/services/bits/mysql_cond_bits.h"
-#include "mysql/components/services/bits/mysql_mutex_bits.h"
-#include "mysql/components/services/bits/mysql_rwlock_bits.h"
-#include "mysql/components/services/bits/psi_cond_bits.h"
-#include "mysql/components/services/bits/psi_file_bits.h"
-#include "mysql/components/services/bits/psi_mutex_bits.h"
-#include "mysql/components/services/bits/psi_rwlock_bits.h"
-#include "mysql/components/services/bits/psi_socket_bits.h"
-#include "mysql/components/services/bits/psi_stage_bits.h"
-#include "mysql/components/services/bits/psi_statement_bits.h"
-#include "mysql/components/services/bits/psi_thread_bits.h"
+#include "my_getopt.h"
+#include "lex_string.h"
 #include "mysql/status_var.h"
+#include "mysql/components/services/bits/mysql_mutex_bits.h"
+#include "mysql/components/services/bits/psi_statement_bits.h"
+#include "mysql/components/services/bits/psi_mutex_bits.h"
+#include "my_sqlcommand.h"  // SQLCOM_END
+#include "mysql/components/services/bits/psi_cond_bits.h"
+#include "mysql/components/services/bits/mysql_cond_bits.h"
+#include "mysql/components/services/bits/psi_rwlock_bits.h"
+#include "mysql/components/services/bits/psi_stage_bits.h"
+#include "mysql/components/services/bits/psi_file_bits.h"
+#include "mysql/components/services/bits/mysql_rwlock_bits.h"
+#include "mysql/components/services/bits/psi_thread_bits.h"
+#include "mysql/components/services/bits/psi_socket_bits.h"
 #include "mysql/strings/m_ctype.h"
 #include "mysql_com.h"  // SERVER_VERSION_LENGTH
 #ifdef _WIN32
 #include "sql/nt_servc.h"
 #endif  // _WIN32
 #include "aggregated_stats.h"
-#include "sql/sql_bitmap.h"
 #include "sql/sql_const.h"  // UUID_LENGTH
+#include "sql/sql_bitmap.h"
 
 class Rpl_global_filter;
 class Rpl_acf_configuration_handler;
@@ -210,7 +210,6 @@ extern bool opt_replica_preserve_commit_order;
 #ifndef NDEBUG
 extern uint replica_rows_last_search_algorithm_used;
 #endif
-extern ulong mts_parallel_option;
 #ifdef _WIN32
 extern bool opt_enable_named_pipe;
 extern char *named_pipe_full_access_group;
@@ -222,8 +221,7 @@ extern const char *opt_secure_file_priv;
 extern bool opt_log_slow_admin_statements, opt_log_slow_replica_statements;
 extern bool sp_automatic_privileges, opt_noacl;
 extern bool trust_function_creators;
-extern bool check_proxy_users, mysql_native_password_proxy_users,
-    sha256_password_proxy_users;
+extern bool check_proxy_users, sha256_password_proxy_users;
 #ifdef _WIN32
 extern const char *shared_memory_base_name;
 #endif
@@ -234,19 +232,18 @@ extern const char *default_storage_engine;
 extern const char *default_tmp_storage_engine;
 extern ulonglong temptable_max_ram;
 extern ulonglong temptable_max_mmap;
-extern bool temptable_use_mmap;
-extern bool using_udf_functions;
-extern bool locked_in_memory;
-extern bool opt_using_transactions;
-extern ulong current_pid;
-extern ulong binlog_expire_logs_seconds;
-extern bool opt_binlog_expire_logs_auto_purge;
-extern uint sync_binlog_period, sync_relaylog_period, sync_relayloginfo_period,
+extern bool   using_udf_functions;
+      extern bool locked_in_memory;
+extern       bool opt_using_transactions;
+extern ulong  current_pid;
+extern ulong    binlog_expire_logs_seconds;
+extern bool         opt_binlog_expire_logs_auto_purge;
+extern      uint sync_binlog_period, sync_relaylog_period, sync_relayloginfo_period,
     sync_masterinfo_period, opt_mta_checkpoint_period, opt_mta_checkpoint_group;
 extern ulong opt_tc_log_size, tc_log_max_pages_used, tc_log_page_size;
-extern ulong tc_log_page_waits;
-extern bool relay_log_purge;
-extern bool relay_log_recovery;
+extern ulong    tc_log_page_waits;
+extern bool           relay_log_purge;
+extern bool     relay_log_recovery;
 extern std::atomic<bool> offline_mode;
 extern uint test_flags, select_errors, ha_open_options;
 extern uint protocol_version, mysqld_port;
@@ -282,6 +279,8 @@ extern char *my_bind_addr_str;
 extern char *my_admin_bind_addr_str;
 extern uint mysqld_admin_port;
 extern bool listen_admin_interface_in_separate_thread;
+extern bool container_aware;
+extern ulonglong server_memory;
 extern char glob_hostname[HOSTNAME_LENGTH + 1];
 extern char system_time_zone_dst_on[30], system_time_zone_dst_off[30];
 extern char *opt_init_file;
@@ -332,6 +331,7 @@ extern ulong binlog_row_metadata;
 extern const char *binlog_checksum_type_names[];
 extern bool opt_source_verify_checksum;
 extern bool opt_replica_sql_verify_checksum;
+extern bool opt_rpl_dump_thread_account_affinity;
 extern uint32 gtid_executed_compression_period;
 extern bool binlog_gtid_simple_recovery;
 extern ulong binlog_error_action;
@@ -344,6 +344,7 @@ enum enum_binlog_error_action {
 };
 extern const char *binlog_error_action_list[];
 extern char *opt_authentication_policy;
+extern bool opt_replica_allow_higher_version_source;
 
 extern ulong stored_program_cache_size;
 extern ulong back_log;
@@ -353,7 +354,7 @@ extern char *opt_mysql_tmpdir;
 extern size_t mysql_unpacked_real_data_home_len;
 extern MYSQL_PLUGIN_IMPORT MY_TMPDIR mysql_tmpdir_list;
 extern const char *show_comp_option_name[];
-extern const char *first_keyword, *binary_keyword;
+extern const char *first_keyword;
 extern MYSQL_PLUGIN_IMPORT const char *my_localhost;
 extern const char *in_left_expr_name;
 extern SHOW_VAR status_vars[];
@@ -383,6 +384,7 @@ extern char *opt_protocol_compression_algorithms;
 /** The size of the host_cache. */
 extern uint host_cache_size;
 extern ulong log_error_verbosity;
+extern bool innodb_native_foreign_keys;
 
 extern bool persisted_globals_load;
 extern bool opt_keyring_operations;
@@ -397,6 +399,13 @@ extern ulong opt_keyring_migration_port;
 
 extern ulonglong global_conn_mem_limit;
 extern ulonglong global_conn_mem_counter;
+
+extern ulonglong global_conn_memory_status_limit;
+extern ulonglong conn_memory_status_limit;
+extern std::atomic<long>
+    atomic_count_hit_query_past_global_conn_mem_status_limit;
+extern std::atomic<long> atomic_count_hit_query_past_conn_mem_status_limit;
+
 /**
   Variable to check if connection related options are set
   as part of keyring migration.
@@ -455,7 +464,6 @@ extern PSI_mutex_key key_LOCK_delegate_connection_mutex;
 extern PSI_mutex_key key_LOCK_group_replication_connection_mutex;
 
 extern PSI_mutex_key key_commit_order_manager_mutex;
-extern PSI_mutex_key key_mutex_replica_worker_hash;
 
 extern PSI_rwlock_key key_rwlock_LOCK_logger;
 extern PSI_rwlock_key key_rwlock_channel_map_lock;
@@ -487,7 +495,6 @@ extern PSI_cond_key key_cond_mta_gaq;
 extern PSI_cond_key key_RELAYLOG_update_cond;
 extern PSI_cond_key key_gtid_ensure_index_cond;
 extern PSI_cond_key key_COND_thr_lock;
-extern PSI_cond_key key_cond_slave_worker_hash;
 extern PSI_cond_key key_commit_order_manager_cond;
 extern PSI_cond_key key_COND_group_replication_connection_cond_var;
 extern PSI_thread_key key_thread_bootstrap;
@@ -496,6 +503,7 @@ extern PSI_thread_key key_thread_one_connection;
 extern PSI_thread_key key_thread_compress_gtid_table;
 extern PSI_thread_key key_thread_parser_service;
 extern PSI_thread_key key_thread_handle_con_admin_sockets;
+extern PSI_thread_key key_thread_rpl_opt_tracker;
 extern PSI_cond_key key_monitor_info_run_cond;
 
 extern PSI_file_key key_file_binlog;
@@ -662,6 +670,8 @@ extern uint opt_large_page_size;
 extern char lc_messages_dir[FN_REFLEN];
 extern char *lc_messages_dir_ptr;
 extern const char *log_error_dest;
+extern const char *log_dia_dest;
+extern bool log_diagnostic_enable;
 extern MYSQL_PLUGIN_IMPORT char reg_ext[FN_EXTLEN];
 extern MYSQL_PLUGIN_IMPORT uint reg_ext_length;
 extern MYSQL_PLUGIN_IMPORT uint lower_case_table_names;
@@ -715,10 +725,12 @@ extern mysql_mutex_t LOCK_rotate_binlog_master_key;
 extern mysql_mutex_t LOCK_partial_revokes;
 extern mysql_mutex_t LOCK_global_conn_mem_limit;
 extern mysql_mutex_t LOCK_authentication_policy;
+extern mysql_mutex_t LOCK_rpl_opt_tracker;
 
 extern mysql_cond_t COND_server_started;
 extern mysql_cond_t COND_compress_gtid_table;
 extern mysql_cond_t COND_manager;
+extern mysql_cond_t COND_rpl_opt_tracker;
 
 extern mysql_rwlock_t LOCK_sys_init_connect;
 extern mysql_rwlock_t LOCK_sys_init_replica;
@@ -785,7 +797,7 @@ inline void set_mysqld_offline_mode(bool value) { offline_mode.store(value); }
 
   @return a bool indicating partial_revokes status of the server.
     @retval true  Parital revokes is ON
-    @retval flase Partial revokes is OFF
+    @retval false Partial revokes is OFF
 */
 bool mysqld_partial_revokes();
 
@@ -810,6 +822,7 @@ bool update_named_pipe_full_access_group(const char *new_group_name);
 extern LEX_STRING opt_mandatory_roles;
 extern bool opt_mandatory_roles_cache;
 extern bool opt_always_activate_granted_roles;
+extern bool opt_activate_mandatory_roles;
 
 extern mysql_component_t mysql_component_mysql_server;
 extern mysql_component_t mysql_component_performance_schema;
@@ -821,6 +834,8 @@ extern SERVICE_TYPE_NO_CONST(registry) * srv_registry_no_lock;
    mysql_server component */
 extern SERVICE_TYPE(dynamic_loader_scheme_file) * scheme_file_srv;
 extern SERVICE_TYPE(dynamic_loader) * dynamic_loader_srv;
+extern SERVICE_TYPE_NO_CONST(registry_registration) * srv_registry_registration;
+extern SERVICE_TYPE_NO_CONST(registry_query) * srv_registry_query;
 
 class Deployed_components;
 extern Deployed_components *g_deployed_components;
@@ -846,4 +861,10 @@ extern int argc_cached;
 */
 extern char **argv_cached;
 
+/// Stores the last time the warning for non-composable engine is emitted
+extern std::atomic<time_t> last_mixed_non_transactional_engine_warning;
+/// The time period for which no warning for non-composable engines should
+/// be written to the error log after a similar warning was written
+
+const uint16_t mixed_non_transactional_engine_warning_period = 60 * 2;
 #endif /* MYSQLD_INCLUDED */

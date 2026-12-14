@@ -70,6 +70,7 @@
 #include "sql/join_optimizer/access_path.h"
 #include "sql/join_optimizer/bit_utils.h"
 #include "sql/join_optimizer/walk_access_paths.h"
+#include "sql/json_duality_view/dml.h"
 #include "sql/key.h"  // is_key_used
 #include "sql/key_spec.h"
 #include "sql/locked_tables_list.h"
@@ -98,6 +99,7 @@
 #include "sql/sql_delete.h"
 #include "sql/sql_error.h"
 #include "sql/sql_executor.h"
+#include "sql/sql_foreign_key_constraint.h"
 #include "sql/sql_lex.h"
 #include "sql/sql_list.h"
 #include "sql/sql_opt_exec_shared.h"
@@ -119,7 +121,7 @@
 #include "template_utils.h"
 #include "thr_lock.h"
 
-class COND_EQUAL;
+struct COND_EQUAL;
 
 static bool prepare_partial_update(Opt_trace_context *trace,
                                    const mem_root_deque<Item *> &fields,
@@ -145,7 +147,7 @@ bool Sql_cmd_update::precheck(THD *thd) {
       if (tr->is_derived() || tr->uses_materialization())
         tr->grant.privilege = SELECT_ACL;
       else {
-        auto chk = [&](long want_access) {
+        auto chk = [&](Access_bitmask want_access) {
           const bool ignore_errors = (want_access == UPDATE_ACL);
           return check_access(thd, want_access, tr->db, &tr->grant.privilege,
                               &tr->grant.m_internal, false, ignore_errors) ||
@@ -379,10 +381,18 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
   Query_block *const query_block = lex->query_block;
   Query_expression *const unit = lex->unit;
   Table_ref *const table_list = query_block->get_table_list();
+
   Table_ref *const update_table_ref = table_list->updatable_base_table();
   TABLE *const table = update_table_ref->table;
 
-  assert(table->pos_in_table_list == update_table_ref);
+  // When an UPDATE operation on a JSON duality view is part of a Stored Program
+  // or a Prepared Statement, the view query is re-parsed during the execution
+  // of the SP or PS for syntax and semantics validation. The following
+  // condition for update_table_ref, which is obtained from the JSON duality
+  // view Content-tree, will no longer be valid. Hence, skipping assert()
+  // check for JSON duality view.
+  assert(table->pos_in_table_list == update_table_ref ||
+         table_list->is_json_duality_view());
 
   const bool transactional_table = table->file->has_transactions();
 
@@ -581,7 +591,7 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
   uint used_index;
   {
     ORDER_with_src order_src(order, ESC_ORDER_BY, /*const_optimized=*/true);
-    used_index = get_index_for_order(&order_src, table, limit, range_scan,
+    used_index = get_index_for_order(thd, &order_src, table, limit, range_scan,
                                      &need_sort, &reverse);
     if (range_scan != nullptr) {
       // May have been changed by get_index_for_order().
@@ -612,13 +622,15 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
 
   table->mark_columns_per_binlog_row_image(thd);
 
-  if (prepare_partial_update(trace, query_block->fields, *update_value_list))
+  if (!table_list->is_json_duality_view() &&
+      prepare_partial_update(trace, query_block->fields, *update_value_list))
     return true; /* purecov: inspected */
 
   if (table->setup_partial_update()) return true; /* purecov: inspected */
 
   ha_rows updated_rows = 0;
   ha_rows found_rows = 0;
+  ulonglong jdv_affected_rows = 0;
 
   unique_ptr_destroy_only<Filesort> fsort;
   unique_ptr_destroy_only<RowIterator> iterator;
@@ -913,6 +925,26 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
       table->clear_partial_update_diffs();
 
       store_record(table, record[1]);
+
+      if (table_list->is_json_duality_view()) {
+        if (found_rows != 0) {
+          my_error(ER_JDV_OPERATION_NOT_SUPPORTED, MYF(0),
+                   "Multiple object update");
+          error = 1;
+          break;
+        }
+
+        found_rows++;
+
+        if (jdv::jdv_update(thd, table_list, &query_block->fields,
+                            update_value_list, &jdv_affected_rows)) {
+          assert(thd->is_error());
+          error = 1;
+          break;
+        }
+        continue;
+      }
+
       bool is_row_changed = false;
       if (fill_record_n_invoke_before_triggers(
               thd, &update, query_block->fields, *update_value_list, table,
@@ -963,6 +995,18 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
           continue;
         }
 
+        if (use_sql_fk_checks_for_table(thd, table)) {
+          if (check_all_child_fk_ref(thd, table, enum_fk_dml_type::FK_UPDATE) ||
+              check_all_parent_fk_ref(thd, table,
+                                      enum_fk_dml_type::FK_UPDATE)) {
+            if (thd->is_error()) {
+              error = 1;
+              break;
+            }
+            // continue when IGNORE clause is used.
+            continue;
+          }
+        }
         if (will_batch) {
           /*
             Typically a batched handler can execute the batched jobs when:
@@ -1128,6 +1172,19 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
         Transaction_ctx::STMT);
 
   iterator.reset();
+
+  if (table_list->is_json_duality_view()) {
+    if (error < 0) {
+      char buff[MYSQL_ERRMSG_SIZE];
+      snprintf(buff, sizeof(buff), ER_THD(thd, ER_JDV_DML_INFO),
+               static_cast<long>(jdv_affected_rows),
+               (long)thd->get_stmt_da()->current_statement_cond_count());
+      my_ok(thd, jdv_affected_rows, 0, buff);
+      DBUG_PRINT("info", ("%ld records affected",
+                          static_cast<long>(jdv_affected_rows)));
+    }
+    return error >= 0 || thd->is_error();
+  }
 
   /*
     error < 0 means really no error at all: we processed all rows until the
@@ -1484,6 +1541,7 @@ bool Sql_cmd_update::prepare_inner(THD *thd) {
   const bool using_lock_tables = thd->locked_tables_mode != LTM_NONE;
   const bool is_single_table_syntax = !multitable;
 
+  bool is_jdv = table_list->is_json_duality_view();
   assert(select->fields.size() == select->num_visible_fields());
   assert(select->num_visible_fields() == update_value_list->size());
 
@@ -1538,31 +1596,40 @@ bool Sql_cmd_update::prepare_inner(THD *thd) {
     - Target table must not be same as one selected from
                                           (checked in unique_table)
   */
-
-  if (!multitable) {
-    // Single-table UPDATE, the table must be updatable:
-    if (!table_list->is_updatable()) {
-      my_error(ER_NON_UPDATABLE_TABLE, MYF(0), table_list->alias, "UPDATE");
+  if (is_jdv) {
+    if (jdv::jdv_prepare_update(thd, table_list, is_single_table_plan())) {
       return true;
     }
-    // Perform multi-table operation if table to be updated is multi-table view
-    if (table_list->is_multiple_tables()) multitable = true;
   }
 
-  // The hypergraph optimizer has a unified execution path for single-table and
-  // multi-table UPDATE, and does not need to distinguish between the two. This
-  // enables it to perform optimizations like sort avoidance and semi-join
-  // flattening even if features specific to single-table UPDATE (that is, ORDER
-  // BY and LIMIT) are used.
-  if (lex->using_hypergraph_optimizer()) {
-    multitable = true;
-  }
+  // FIXME.dtjeldvo: This breaks with JDVs
+  if (!is_jdv) {
+    if (!multitable) {
+      // Single-table UPDATE, the table must be updatable:
+      if (!table_list->is_updatable()) {
+        my_error(ER_NON_UPDATABLE_TABLE, MYF(0), table_list->alias, "UPDATE");
+        return true;
+      }
+      // Perform multi-table operation if table to be updated is multi-table
+      // view
+      if (table_list->is_multiple_tables()) multitable = true;
+    }
 
-  if (!multitable && select->first_inner_query_expression() != nullptr &&
-      should_switch_to_multi_table_if_subqueries(thd, select, table_list))
-    multitable = true;
+    // The hypergraph optimizer has a unified execution path for single-table
+    // and multi-table UPDATE, and does not need to distinguish between the two.
+    // This enables it to perform optimizations like sort avoidance and
+    // semi-join flattening even if features specific to single-table UPDATE
+    // (that is, ORDER BY and LIMIT) are used.
+    if (lex->using_hypergraph_optimizer()) {
+      multitable = true;
+    }
 
-  if (multitable) select->set_sj_candidates(&sj_candidates_local);
+    if (!multitable && select->first_inner_query_expression() != nullptr &&
+        should_switch_to_multi_table_if_subqueries(thd, select, table_list))
+      multitable = true;
+
+    if (multitable) select->set_sj_candidates(&sj_candidates_local);
+  }  // if (!is_jdv)
 
   if (select->leaf_table_count >= 2 &&
       setup_natural_join_row_types(thd, select->m_current_table_nest,
@@ -1599,11 +1666,27 @@ bool Sql_cmd_update::prepare_inner(THD *thd) {
 
   if (select->setup_base_ref_items(thd)) return true; /* purecov: inspected */
 
+  // FIXME.dtjeldvo: Need this for the select of previous values for JDV to work
   if (setup_fields(thd, /*want_privilege=*/UPDATE_ACL,
                    /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
-                   /*column_update=*/true, /*typed_items=*/nullptr,
+                   /*column_update=*/(!is_jdv), /*typed_items=*/nullptr,
                    &select->fields, Ref_item_array()))
     return true;
+
+  // FIXME.dtjeldvo: Bailing here since jdv.data is not updatable, but we need
+  // second call to setup_fields() to make things like JSON_REPLACE(data,...)
+  // as the new json value work.
+  if (is_jdv) {
+    bool ret_val =
+        setup_fields(thd, /*want_privilege=*/SELECT_ACL,
+                     /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
+                     /*column_update=*/false, &select->fields,
+                     update_value_list, Ref_item_array());
+    if (!ret_val) {
+      select->master_query_expression()->set_prepared();
+    }
+    return ret_val;
+  }
 
   if (make_base_table_fields(thd, &select->fields))
     return true; /* purecov: inspected */
@@ -1626,7 +1709,7 @@ bool Sql_cmd_update::prepare_inner(THD *thd) {
     if (tr->map() & tables_for_update) tr->set_updated();
     tr->updating = tr->is_updated();
   }
-
+  // FIXME.dtjeldvo: Don't we need this also for JDVs?
   if (setup_fields(thd, /*want_privilege=*/SELECT_ACL,
                    /*allow_sum_func=*/false, /*split_sum_funcs=*/false,
                    /*column_update=*/false, &select->fields, update_value_list,
@@ -1923,7 +2006,7 @@ bool Query_result_update::prepare(THD *thd, const mem_root_deque<Item *> &,
     Item_field *const field = down_cast<Item_field *>(*field_it++);
     Item *const value = *value_it++;
     assert(!field->hidden && !value->hidden);
-    uint offset = field->table_ref->shared;
+    uint offset = field->m_table_ref->shared;
     fields_for_table[offset]->push_back(field);
     values_for_table[offset]->push_back(value);
   }
@@ -2000,9 +2083,9 @@ static void CollectColumnsReferencedInJoinConditions(
       read a row from main_table and:
       - init ref access (construct_lookup_ref() in RefIterator):
         copy referenced value from main_table into 2nd table's ref buffer
-      - look up a first row in 2nd table (RefIterator::Read())
+      - look up a first row in 2nd table (RefIterator::DoRead())
         - if it joins, update row of main_table on the fly
-      - look up a second row in 2nd table (again RefIterator::Read()).
+      - look up a second row in 2nd table (again RefIterator::DoRead()).
       Because construct_lookup_ref() is not called again, the
       before-update value of the row of main_table is still in the 2nd
       table's ref buffer. So the lookup is not influenced by the just-done
@@ -2128,13 +2211,11 @@ static bool AddRowIdAsTempTableField(THD *thd, TABLE *table,
 /// @param table The table to get a row ID from.
 /// @param tmp_table The temporary table in which to store the row ID.
 /// @param field_num The field of tmp_table in which to store the row ID.
-/// @param hash_join_tables A map of all tables that are part of a hash join.
+/// @param tables_to_get_rowid_for The tables for which handler::position()
+/// must be called to get the row ID.
 static void StoreRowId(TABLE *table, TABLE *tmp_table, int field_num,
-                       table_map hash_join_tables) {
-  // Hash joins have already copied the row ID from the join buffer into
-  // table->file->ref. Nested loop joins have not, so we call position() to get
-  // the row ID from the handler.
-  if (!Overlaps(hash_join_tables, table->pos_in_table_list->map())) {
+                       table_map tables_to_get_rowid_for) {
+  if (Overlaps(tables_to_get_rowid_for, table->pos_in_table_list->map())) {
     table->file->position(table->record[0]);
   }
   tmp_table->visible_field_ptr()[field_num]->store(
@@ -2259,7 +2340,7 @@ bool Query_result_update::optimize() {
    For a regular multi-update it refers to some updated table.
   */
   Table_ref *first_table_for_update =
-      down_cast<Item_field *>(*VisibleFields(*fields).begin())->table_ref;
+      down_cast<Item_field *>(*VisibleFields(*fields).begin())->m_table_ref;
 
   /* Create a temporary table for keys to all tables, except main table */
   for (Table_ref *table_ref = update_tables; table_ref != nullptr;
@@ -2494,6 +2575,19 @@ bool UpdateRowsIterator::DoImmediateUpdatesAndBufferRowIds(
           continue;
         }
 
+        if (use_sql_fk_checks_for_table(thd(), table)) {
+          if (check_all_child_fk_ref(thd(), table,
+                                     enum_fk_dml_type::FK_UPDATE) ||
+              check_all_parent_fk_ref(thd(), table,
+                                      enum_fk_dml_type::FK_UPDATE)) {
+            if (thd()->is_error()) {
+              return true;
+            }
+            // continue when IGNORE clause is used.
+            continue;
+          }
+        }
+
         if (m_updated_rows == 0) {
           /*
             Inform the main table that we are going to update the table even
@@ -2543,9 +2637,9 @@ bool UpdateRowsIterator::DoImmediateUpdatesAndBufferRowIds(
        rowids of tables used in the CHECK OPTION condition.
       */
       int field_num = 0;
-      StoreRowId(table, tmp_table, field_num++, m_hash_join_tables);
+      StoreRowId(table, tmp_table, field_num++, m_tables_to_get_rowid_for);
       for (TABLE &tbl : m_unupdated_check_opt_tables) {
-        StoreRowId(&tbl, tmp_table, field_num++, m_hash_join_tables);
+        StoreRowId(&tbl, tmp_table, field_num++, m_tables_to_get_rowid_for);
       }
 
       /*
@@ -2791,6 +2885,17 @@ bool UpdateRowsIterator::DoDelayedUpdates(bool *trans_safe,
           continue;
         }
 
+        if (use_sql_fk_checks_for_table(thd(), table)) {
+          if (check_all_child_fk_ref(thd(), table,
+                                     enum_fk_dml_type::FK_UPDATE) ||
+              check_all_parent_fk_ref(thd(), table,
+                                      enum_fk_dml_type::FK_UPDATE)) {
+            if (thd()->is_error()) goto err;
+            // continue when IGNORE clause is used.
+            continue;
+          }
+        }
+
         local_error =
             table->file->ha_update_row(table->record[1], table->record[0]);
         if (!local_error)
@@ -2847,12 +2952,11 @@ err:
   return true;
 }
 
-bool UpdateRowsIterator::Init() {
+bool UpdateRowsIterator::DoInit() {
   if (m_source->Init()) return true;
 
-  if (m_outermost_table != nullptr &&
-      !Overlaps(m_hash_join_tables,
-                m_outermost_table->pos_in_table_list->map())) {
+  if (m_use_semi_consistent_read) {
+    assert(m_outermost_table != nullptr);
     // As it's the first table in the join, and we're doing a nested loop join,
     // the table is the left argument of that nested loop join; thus, we can ask
     // for semi-consistent read.
@@ -2863,12 +2967,12 @@ bool UpdateRowsIterator::Init() {
 }
 
 UpdateRowsIterator::~UpdateRowsIterator() {
-  if (m_outermost_table != nullptr && m_outermost_table->is_created()) {
+  if (m_use_semi_consistent_read && m_outermost_table->is_created()) {
     m_outermost_table->file->try_semi_consistent_read(false);
   }
 }
 
-int UpdateRowsIterator::Read() {
+int UpdateRowsIterator::DoRead() {
   bool local_error = false;
   bool trans_safe = true;
   bool transactional_tables = false;
@@ -3053,7 +3157,7 @@ UpdateRowsIterator::UpdateRowsIterator(
     List<TABLE> unupdated_check_opt_tables, COPY_INFO **update_operations,
     mem_root_deque<Item *> **fields_for_table,
     mem_root_deque<Item *> **values_for_table,
-    table_map tables_with_rowid_in_buffer)
+    table_map tables_to_get_rowid_for, bool use_semi_consistent_read)
     : RowIterator(thd),
       m_source(std::move(source)),
       m_outermost_table(outermost_table),
@@ -3065,7 +3169,8 @@ UpdateRowsIterator::UpdateRowsIterator(
       m_update_operations(update_operations),
       m_fields_for_table(fields_for_table),
       m_values_for_table(values_for_table),
-      m_hash_join_tables(tables_with_rowid_in_buffer) {}
+      m_tables_to_get_rowid_for(tables_to_get_rowid_for),
+      m_use_semi_consistent_read(use_semi_consistent_read) {}
 
 unique_ptr_destroy_only<RowIterator> CreateUpdateRowsIterator(
     THD *thd, MEM_ROOT *mem_root, JOIN *join,
@@ -3076,12 +3181,22 @@ unique_ptr_destroy_only<RowIterator> CreateUpdateRowsIterator(
 
 unique_ptr_destroy_only<RowIterator> Query_result_update::create_iterator(
     THD *thd, MEM_ROOT *mem_root, unique_ptr_destroy_only<RowIterator> source) {
+  AccessPath *const root_path = unit->root_access_path();
+  assert(root_path->type == AccessPath::UPDATE_ROWS);
+  // Use semi-consistent reads for the outermost table if it is only part of
+  // nested loop joins. If a nested loop result containing the table is used in
+  // a hash join, semi-consistent reads cannot be used. The old optimizer always
+  // uses nested loop joins for UPDATE, whereas the hypergraph optimizer may use
+  // hash joins.
+  const bool use_semi_consistent_read =
+      main_table != nullptr &&
+      (!thd->lex->using_hypergraph_optimizer() ||
+       !Overlaps(GetHashJoinTables(root_path),
+                 main_table->pos_in_table_list->map()));
   return NewIterator<UpdateRowsIterator>(
       thd, mem_root, std::move(source), main_table, table_to_update,
       update_tables, tmp_tables, copy_field, unupdated_check_opt_tables,
       update_operations, fields_for_table, values_for_table,
-      // The old optimizer does not use hash join in UPDATE statements.
-      thd->lex->using_hypergraph_optimizer()
-          ? GetHashJoinTables(unit->root_access_path())
-          : 0);
+      root_path->update_rows().tables_to_get_rowid_for,
+      use_semi_consistent_read);
 }

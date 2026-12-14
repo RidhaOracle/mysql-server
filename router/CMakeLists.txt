@@ -52,12 +52,6 @@ IF(POLICY CMP0075)
   CMAKE_POLICY(SET CMP0075 NEW)
 ENDIF()
 
-# Too many error: empty paragraph passed to '@throws'
-IF(MY_COMPILER_IS_CLANG AND (APPLE OR
-      CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19))
-  DISABLE_DOCUMENTATION_WARNINGS()
-ENDIF()
-
 IF(SOLARIS)
   # disable rapidjson optimisation on Solaris as it breaks
   # shared objects that build with -fPIC
@@ -90,6 +84,12 @@ IF(WIN32)
   SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /wd4251")
 ENDIF()
 
+IF(WIN32_CLANG)
+  # Clang complains that classes to be DLLexported need an explicit
+  # copy assignment operator.
+  STRING_APPEND(CMAKE_CXX_FLAGS " -Wno-deprecated-copy-with-dtor")
+ENDIF()
+
 INCLUDE(${CMAKE_SOURCE_DIR}/cmake/rapidjson.cmake)
 
 SET(ROUTER_LICENSE_FILE "${CMAKE_SOURCE_DIR}/router/LICENSE.router")
@@ -112,8 +112,26 @@ INCLUDE(cmake/configure.cmake)
 INCLUDE(cmake/packaging.cmake)
 INCLUDE(cmake/Plugin.cmake)
 INCLUDE(cmake/fuzzer.cmake)
+INCLUDE(cmake/install_macros.cmake)
+INCLUDE(GenerateExportHeader)
 
 INCLUDE_DIRECTORIES(${PROJECT_BINARY_DIR}/include)
+
+IF(ROUTER_INSTALL_LAYOUT STREQUAL "STANDALONE")
+  IF(TARGET mysql_native_password)
+    ADD_DEFINITIONS(-DROUTER_CLIENT_PLUGINS_ARE_BUNDLED)
+    # install libmysqlclient's mysql_native_password client plugin
+    # into the Router's plugin-dir.
+
+    INSTALL(TARGETS mysql_native_password
+      RUNTIME DESTINATION ${ROUTER_INSTALL_PLUGINDIR}
+      LIBRARY DESTINATION ${ROUTER_INSTALL_PLUGINDIR}
+      COMPONENT Router
+      NAMELINK_SKIP
+      )
+  ENDIF()
+ENDIF()
+
 
 # a meta-target to allow build everything router related, but nothing that
 # it doesn't depend on
@@ -124,8 +142,18 @@ INCLUDE_DIRECTORIES(${PROJECT_BINARY_DIR}/include)
 #
 ADD_CUSTOM_TARGET(mysqlrouter_all)
 
+IF(ROUTER_BUILD_MRS_DEPENDENCIES_ONLY)
+  # Do not register Router tests whose executables are excluded from the
+  # default server build.
+  SET(WITH_UNIT_TESTS OFF)
+ENDIF()
+
 # Load all modules, including plugins
 ADD_SUBDIRECTORY(src)
+
+IF(WITH_INTERNAL)
+  INCLUDE(${CMAKE_SOURCE_DIR}/internal/cmake/router.cmake)
+ENDIF()
 
 # Enable testing
 
@@ -133,3 +161,5 @@ ADD_SUBDIRECTORY(src)
 IF(WITH_UNIT_TESTS)
   ADD_SUBDIRECTORY(tests)
 ENDIF()
+
+ADD_SUBDIRECTORY(tests/mrs_client)

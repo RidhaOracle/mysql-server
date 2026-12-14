@@ -1,4 +1,4 @@
-# Copyright (c) 2015, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2015, 2026, Oracle and/or its affiliates.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License, version 2.0,
@@ -28,6 +28,11 @@
 IF(APPLE)
   STRING_APPEND(CMAKE_CXX_FLAGS " -Wno-deprecated-declarations")
   STRING_APPEND(CMAKE_CXX_FLAGS " -Wno-shorten-64-to-32")
+ENDIF()
+
+# Some of our .proto files generate ASAN failures, disable them.
+IF(HAVE_ASAN AND WIN32_VS)
+  ADD_DEFINITIONS(-DHAVE_ASAN_WIN32_VS=1)
 ENDIF()
 
 # Inhibit warning messages
@@ -160,6 +165,14 @@ IF(HAS_WARN_FLAG)
   STRING_APPEND(CMAKE_CXX_FLAGS " ${HAS_WARN_FLAG}")
 ENDIF()
 
+# gcc/ubsan bug ?:
+# member call on address ... which does point to ... OptionProvider
+# object is of type GeneratedOptionProvider
+IF(MY_COMPILER_IS_GNU AND WITH_UBSAN AND
+    CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14")
+  STRING_APPEND(CMAKE_CXX_FLAGS " -fno-sanitize=vptr")
+ENDIF()
+
 SET(protobuf_BUILD_TESTS OFF CACHE INTERNAL "")
 SET(protobuf_BUILD_EXAMPLES OFF CACHE INTERNAL "")
 
@@ -184,3 +197,12 @@ SET(protobuf_MSVC_STATIC_RUNTIME OFF CACHE INTERNAL "")
 SET(protobuf_WITH_ZLIB ON CACHE INTERNAL "")
 SET(ZLIB_LIBRARIES ext::zlib)
 ADD_SUBDIRECTORY(protobuf-24.4)
+
+IF(WIN32 AND protobuf_BUILD_SHARED_LIBS)
+  ADD_DEPENDENCIES(protoc
+    libprotobuf_runtime_copy
+    libprotoc_runtime_copy)
+  IF(TARGET abseil_dll_runtime_copy)
+    ADD_DEPENDENCIES(protoc abseil_dll_runtime_copy)
+  ENDIF()
+ENDIF()

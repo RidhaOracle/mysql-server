@@ -30,7 +30,8 @@
 #include "my_alloc.h"
 #include "my_dbug.h"
 #include "my_inttypes.h"
-#include "my_sys.h"                             // strmake_root
+#include "my_sys.h"  // strmake_root
+#include "sql/engine_combination_tracker.h"
 #include "sql/mdl.h"                            // MDL_savepoint
 #include "sql/rpl_transaction_ctx.h"            // Rpl_transaction_ctx
 #include "sql/rpl_transaction_write_set_ctx.h"  // Transaction_write_set_ctx
@@ -41,6 +42,18 @@ class Ha_trx_info;
 class Ha_trx_info_list;
 class THD;
 struct handlerton;
+
+/**
+    Has the transaction been prepared while logging to binary log.
+    NO, YES - Transaction is 2PC commited between binlog and storage engine.
+              YES - prepare was invoked and prepare is used
+              NO - prepare was invoked and preprare is not used as
+                   transaction is not persisted
+    NO_2PC - Transaction is not 2PC between binary log and storage engine,
+             prepare is not invoked
+ */
+enum class Transaction_prepared { NO = 0, YES = 1, NO_2PC = 2 };
+enum class Transaction_flushed { NO = 0, YES = 1, UNSET = 2 };
 
 struct SAVEPOINT {
   SAVEPOINT *prev;
@@ -231,8 +244,17 @@ class Transaction_ctx {
     m_transaction_write_set_ctx.reset_state();
     trans_begin_hook_invoked = false;
     m_mem_root.ClearForReuse();
+
+    // Reset the flag indicating the warning of mixing transactional engine
+    // with non-transactional engine is always emitted per transaction
+    tracker.set_warning_already_emitted(false);
+
+    /// Clear the registered engine
+    tracker.clear_known_engine();
     return;
   }
+
+  void cleanup_transaction();
 
   bool is_active(enum_trx_scope scope) const {
     return m_scope_info[scope].m_ha_list != nullptr;
@@ -381,6 +403,11 @@ class Transaction_ctx {
   Rpl_transaction_ctx m_rpl_transaction_ctx;
   Rpl_transaction_write_set_ctx m_transaction_write_set_ctx;
   bool trans_begin_hook_invoked;
+
+ public:
+  Engine_combination_tracker tracker;
+  Transaction_prepared m_transaction_prepared;
+  Transaction_flushed m_transaction_flushed;
 };
 
 /**

@@ -28,10 +28,9 @@
 #include "mysql/binlog/event/byteorder.h"
 #include "mysql/binlog/event/wrapper_functions.h"
 
-#include <stdint.h>
-#include <string.h>
 #include <climits>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 /**
@@ -114,11 +113,10 @@ unsigned int max_display_length_for_field(enum_field_types sql_type,
       return metadata & 0x00ff;
 
     case MYSQL_TYPE_STRING: {
-      unsigned char type = metadata >> 8;
+      unsigned char const type = metadata >> 8;
       if (type == MYSQL_TYPE_SET || type == MYSQL_TYPE_ENUM)
         return metadata & 0xff;
-      else
-        return (((metadata >> 4) & 0x300) ^ 0x300) + (metadata & 0x00ff);
+      return (((metadata >> 4) & 0x300) ^ 0x300) + (metadata & 0x00ff);
     }
 
     case MYSQL_TYPE_YEAR:
@@ -190,6 +188,7 @@ unsigned int max_display_length_for_field(enum_field_types sql_type,
        */
       return uint_max(metadata * 8);
 
+    case MYSQL_TYPE_VECTOR:
     case MYSQL_TYPE_LONG_BLOB:
     case MYSQL_TYPE_GEOMETRY:
     case MYSQL_TYPE_JSON:
@@ -259,7 +258,7 @@ static enum_calc_field_size_status calc_field_size_internal(
     case MYSQL_TYPE_SET:
     case MYSQL_TYPE_ENUM:
     case MYSQL_TYPE_STRING: {
-      unsigned char type = metadata >> 8U;
+      unsigned char const type = metadata >> 8U;
       if ((type == MYSQL_TYPE_SET) || (type == MYSQL_TYPE_ENUM))
         length = metadata & 0x00ff;
       else {
@@ -353,8 +352,8 @@ static enum_calc_field_size_status calc_field_size_internal(
         If from_bit_len is not 0, add 1 to the length to account for accurate
         number of bytes needed.
       */
-      unsigned int from_len = (metadata >> 8U) & 0x00ff;
-      unsigned int from_bit_len = metadata & 0x00ff;
+      unsigned int const from_len = (metadata >> 8U) & 0x00ff;
+      unsigned int const from_bit_len = metadata & 0x00ff;
       BAPI_ASSERT(from_bit_len <= 7);
       length = from_len + ((from_bit_len > 0) ? 1 : 0);
       break;
@@ -373,6 +372,7 @@ static enum_calc_field_size_status calc_field_size_internal(
     case MYSQL_TYPE_MEDIUM_BLOB:
     case MYSQL_TYPE_LONG_BLOB:
     case MYSQL_TYPE_BLOB:
+    case MYSQL_TYPE_VECTOR:
     case MYSQL_TYPE_GEOMETRY:
     case MYSQL_TYPE_JSON: {
       /*

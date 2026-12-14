@@ -69,8 +69,8 @@ ELSEIF(APPLE)
   CMAKE_MINIMUM_REQUIRED(VERSION 3.19)
 ELSEIF(UNIX)
   # This is currently minimum version on all supported platforms.
-  IF(CMAKE_VERSION VERSION_LESS 3.14.6)
-    # Default cmake is 2.8.12.2 on RedHat
+  IF(CMAKE_VERSION VERSION_LESS 3.17.5)
+    # Default cmake is 2.8.12.2 on RedHat 7
     IF(EXISTS "/etc/redhat-release")
       MESSAGE(WARNING "Please use cmake3 rather than cmake on this platform")
       FIND_PROGRAM(MY_CMAKE3 cmake3 /bin /usr/bin /usr/local/bin)
@@ -85,7 +85,7 @@ ELSEIF(UNIX)
       IF(MY_UNAME)
         EXECUTE_PROCESS(COMMAND uname -s OUTPUT_VARIABLE MY_HOST_SYSTEM_NAME)
         IF(MY_HOST_SYSTEM_NAME MATCHES "SunOS")
-          FIND_PROGRAM(MY_CMAKE cmake /usr/bin
+          FIND_PROGRAM(MY_CMAKE cmake /usr/bin /bin
             NO_CMAKE_ENVIRONMENT_PATH
             NO_SYSTEM_ENVIRONMENT_PATH
             )
@@ -101,10 +101,15 @@ ELSEIF(UNIX)
   ENDIF()
 ENDIF()
 
+IF(CMAKE_GENERATOR MATCHES "Visual Studio" AND CMAKE_GENERATOR MATCHES "2019")
+  # An older version of Visual Studio.
+  SET(VS2019 1)
+ENDIF()
+
 # CMake 3.5 is needed for TARGET_SOURCES(... $<TARGET_OBJECTS:${LIB}_objlib>)
 # CMake 3.7 is needeed for VERSION_GREATER_EQUAL
 # For the set of currently supported platforms, we can bump up to:
-CMAKE_MINIMUM_REQUIRED(VERSION 3.14.6)
+CMAKE_MINIMUM_REQUIRED(VERSION 3.17.5)
 
 # Will set GIT_EXECUTABLE and GIT_FOUND
 FIND_PACKAGE(Git)
@@ -122,6 +127,9 @@ ENDIF()
 
 OPTION(WITH_DEBUG "Use dbug/safemutex" OFF)
 OPTION(CHECK_ERRMSG_FORMAT "Check printf format for English error messages" OFF)
+
+OPTION(DISABLE_ALL_PSI "DISABLE all calls to the PSI interface" OFF)
+MARK_AS_ADVANCED(DISABLE_ALL_PSI)
 
 # Use a default manufacturer if no manufacturer was identified.
 SET(MANUFACTURER_DOCSTRING
@@ -226,8 +234,8 @@ IF(APPLE)
 ENDIF()
 
 # Add all policies *after* CMAKE_MINIMUM_REQUIRED
-# Repeating CMAKE_MINIMUM_REQUIRED here will load defaults for 3.14.6
-CMAKE_MINIMUM_REQUIRED(VERSION 3.14.6)
+# Repeating CMAKE_MINIMUM_REQUIRED here will load defaults for 3.17.5
+CMAKE_MINIMUM_REQUIRED(VERSION 3.17.5)
 INCLUDE(cmake_policies NO_POLICY_SCOPE)
 
 MACRO(STRING_APPEND STRING_VAR INPUT)
@@ -312,14 +320,11 @@ IF(CMAKE_HOST_UNIX AND NOT FORCE_UNSUPPORTED_COMPILER
     IF(LINUX_RHEL AND NOT LINUX_RHEL10)
       MESSAGE(STATUS "Looking for a devtoolset compiler")
       IF(LINUX_RHEL7)
-        # gcc11 not available yet
-        IF(MY_HOST_MACHINE_NAME MATCHES "aarch64")
-          SET(ALTERNATIVE_PATHS "/opt/rh/devtoolset-10")
-        ELSE()
-          SET(ALTERNATIVE_PATHS "/opt/rh/devtoolset-11")
-        ENDIF()
-      ELSEIF(LINUX_RHEL8 OR LINUX_RHEL9)
-        SET(ALTERNATIVE_PATHS "/opt/rh/gcc-toolset-12")
+        SET(ALTERNATIVE_PATHS "/opt/rh/devtoolset-11")
+      ELSEIF(LINUX_RHEL8)
+        SET(ALTERNATIVE_PATHS "/opt/rh/gcc-toolset-14")
+      ELSEIF(LINUX_RHEL9)
+        SET(ALTERNATIVE_PATHS "/opt/rh/gcc-toolset-14")
       ELSEIF(LINUX_RHEL10)
         # Use default /usr/bin/gcc which is 14.2.1
       ENDIF()
@@ -374,18 +379,18 @@ IF(CMAKE_HOST_UNIX AND NOT FORCE_UNSUPPORTED_COMPILER
         MESSAGE(STATUS "Using ${ALTERNATIVE_GPP}")
       ELSE()
         IF(LINUX_RHEL7)
-          IF(MY_HOST_MACHINE_NAME MATCHES "aarch64")
-            SET(DEV_PACKAGES
-              "devtoolset-10-gcc devtoolset-10-gcc-c++ devtoolset-10-binutils")
-          ELSE()
-            SET(DEV_PACKAGES
-              "devtoolset-11-gcc devtoolset-11-gcc-c++ devtoolset-11-binutils")
-          ENDIF()
-        ELSEIF(LINUX_RHEL8 OR LINUX_RHEL9)
           SET(DEV_PACKAGES
-            "gcc-toolset-12-gcc gcc-toolset-12-gcc-c++ gcc-toolset-12-binutils")
-          STRING_APPEND(DEV_PACKAGES " gcc-toolset-12-annobin-annocheck")
-          STRING_APPEND(DEV_PACKAGES " gcc-toolset-12-annobin-plugin-gcc")
+            "devtoolset-11-gcc devtoolset-11-gcc-c++ devtoolset-11-binutils")
+        ELSEIF(LINUX_RHEL8)
+          SET(DEV_PACKAGES
+            "gcc-toolset-14-gcc gcc-toolset-14-gcc-c++ gcc-toolset-14-binutils")
+          STRING_APPEND(DEV_PACKAGES " gcc-toolset-14-annobin-annocheck")
+          STRING_APPEND(DEV_PACKAGES " gcc-toolset-14-annobin-plugin-gcc")
+        ELSEIF(LINUX_RHEL9)
+          SET(DEV_PACKAGES
+            "gcc-toolset-14-gcc gcc-toolset-14-gcc-c++ gcc-toolset-14-binutils")
+          STRING_APPEND(DEV_PACKAGES " gcc-toolset-14-annobin-annocheck")
+          STRING_APPEND(DEV_PACKAGES " gcc-toolset-14-annobin-plugin-gcc")
         ENDIF()
         MESSAGE(WARNING
           "Could not find devtoolset compiler/linker in ${ALTERNATIVE_PATHS}")
@@ -513,6 +518,7 @@ MESSAGE(STATUS "CMAKE_MODULE_PATH is ${CMAKE_MODULE_PATH}")
 INCLUDE(mysql_version)
 PROJECT(${MYSQL_PROJECT_NAME}
   VERSION ${MAJOR_VERSION}.${MINOR_VERSION}.${PATCH_VERSION})
+SET(CMAKE_CXX_STANDARD 23)
 
 # Various 3rd party libraries have this option.
 # Some have it ON, other OFF, by default.
@@ -688,6 +694,9 @@ IF(DEFINED ENV{CPPFLAGS})
   ADD_DEFINITIONS($ENV{CPPFLAGS})
 ENDIF()
 
+# To add c/c++ code specific for MySQL AI release using #ifdef..#endif
+OPTION(WITH_MYSQL_AI "To Add MySQL AI Release C/C++ Code" OFF)
+
 INCLUDE(CheckTypeSize)
 CHECK_TYPE_SIZE("void *" SIZEOF_VOIDP)
 MESSAGE(STATUS "SIZEOF_VOIDP ${SIZEOF_VOIDP}")
@@ -707,6 +716,13 @@ ELSE()
   SET(WITH_SOME_SANITIZER OFF)
 ENDIF()
 
+OPTION(WITH_IWYU "Run include-what-you-use" OFF)
+IF(WITH_IWYU)
+  SET(CMAKE_CXX_INCLUDE_WHAT_YOU_USE
+    include-what-you-use
+    -Xiwyu --mapping_file=${CMAKE_SOURCE_DIR}/iwyu_mappings.imp
+    )
+ENDIF()
 
 # Add RPM or DEB platform flags for STANDALONE build.
 # Not for DEBUG builds, since both platforms use -O2 and _FORTIFY_SOURCE.
@@ -774,7 +790,6 @@ INCLUDE(CMakePushCheckState)
 INCLUDE(add_custom_target)
 INCLUDE(pkg-config)
 INCLUDE(character_sets)
-INCLUDE(link_options)
 INCLUDE(malloc_utils)
 INCLUDE(cpu_info)
 INCLUDE(fileutils)
@@ -908,7 +923,7 @@ OPTION(WITH_AUTHENTICATION_KERBEROS
   "Report error if the Kerberos authentication plugin cannot be built."
   ${WITH_AUTHENTICATION_KERBEROS_DEFAULT})
 
-IF(WITH_INTERNAL AND (NOT SOLARIS))
+IF(NOT SOLARIS)
   SET(WITH_AUTHENTICATION_WEBAUTHN_DEFAULT ON)
 ELSE()
   SET(WITH_AUTHENTICATION_WEBAUTHN_DEFAULT OFF)
@@ -916,6 +931,7 @@ ENDIF()
 
 IF(WITH_INTERNAL)
   SET(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${CMAKE_SOURCE_DIR}/internal/cmake)
+  INCLUDE(mysql_internal_options)
 ENDIF()
 
 OPTION(WITH_AUTHENTICATION_WEBAUTHN
@@ -952,14 +968,10 @@ IF(NOT WITH_AUTHENTICATION_WEBAUTHN AND
   SET(WITH_FIDO "none" CACHE STRING "fido2 is disabled")
 ENDIF()
 
-IF(WITH_INTERNAL)
-  IF(UNIX)
-    SET(WITH_CURL_DEFAULT "system")
-  ELSE()
-    SET(WITH_CURL_DEFAULT "bundled")
-  ENDIF()
+IF(UNIX)
+  SET(WITH_CURL_DEFAULT "system")
 ELSE()
-  SET(WITH_CURL_DEFAULT "none")
+  SET(WITH_CURL_DEFAULT "bundled")
 ENDIF()
 
 OPTION(WITH_LOCK_ORDER
@@ -1133,6 +1145,29 @@ IF(WITH_ASAN)
     SET(ASAN_LIB_DIR
       "${ASAN_LIB_DIR}/../lib/clang/${CMAKE_CXX_COMPILER_VERSION}/lib/windows")
     GET_FILENAME_COMPONENT(ASAN_LIB_DIR ${ASAN_LIB_DIR} REALPATH)
+  ELSEIF(WIN32_VS)
+    SET(HAVE_ASAN 1)
+    GET_FILENAME_COMPONENT(ASAN_DLL_DIR ${CMAKE_CXX_COMPILER} DIRECTORY)
+    # /GS  (Buffer Security Check)  is on by default
+    # 5072 ASAN enabled without debug information emission.
+    STRING_APPEND(CMAKE_C_FLAGS   " -fsanitize=address /GS- /wd5072 ")
+    STRING_APPEND(CMAKE_CXX_FLAGS " -fsanitize=address /GS- /wd5072 ")
+    STRING_APPEND(CMAKE_EXE_LINKER_FLAGS " /InferASanLibs")
+    STRING_APPEND(CMAKE_MODULE_LINKER_FLAGS " /InferASanLibs")
+    STRING_APPEND(CMAKE_SHARED_LINKER_FLAGS " /InferASanLibs")
+    # /InferASanLibs is incompatible with /INCREMENTAL used by feature checks.
+    SET(CMAKE_REQUIRED_LINK_OPTIONS "/INCREMENTAL:NO")
+
+    FIND_FILE(ASAN_DYNAMIC_LIB
+      NAMES clang_rt.asan_dynamic-x86_64.dll
+      PATHS ${ASAN_DLL_DIR}
+      NO_DEFAULT_PATH
+      )
+    IF(ASAN_DYNAMIC_LIB)
+      COPY_CUSTOM_DLL("${ASAN_DYNAMIC_LIB}" COPY_ASAN_LIB_TARGET)
+      ADD_CUSTOM_TARGET(copy_asan_lib_target ALL)
+      ADD_DEPENDENCIES(copy_asan_lib_target ${COPY_ASAN_LIB_TARGET})
+    ENDIF()
   ELSE()
     MY_SANITIZER_CHECK("-fsanitize=address" TRUE WITH_ASAN_OK)
     IF(WITH_ASAN_OK)
@@ -1400,8 +1435,8 @@ IF(CMAKE_C_LINK_FLAGS MATCHES "-fuse-ld=gold" OR
     "-fuse-ld=gold" "" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
 ENDIF()
 
-# Fedora 34, RHEL9: undefined reference to symbol 'crc32_z@@ZLIB_1.2.9'
-IF(LINUX_FEDORA_34 OR LINUX_RHEL9)
+# RHEL9: undefined reference to symbol 'crc32_z@@ZLIB_1.2.9'
+IF(LINUX_RHEL9)
   IF(NOT USING_LD_LLD AND NOT USING_LD_MOLD)
     STRING_APPEND(CMAKE_CXX_LINK_FLAGS " -Wl,--copy-dt-needed-entries")
   ENDIF()
@@ -1532,6 +1567,10 @@ ELSE()
 ENDIF()
 
 SET(DEFAULT_BASEDIR "${DEFAULT_MYSQL_HOME}")
+
+# Set default engine values for external tables
+SET(DEFAULT_EXTERNAL_TABLE_ENGINE "" CACHE STRING "Default engine for external tables")
+SET(DEFAULT_EXTERNAL_TABLE_SECONDARY_ENGINE "" CACHE STRING "Default secondary engine for external tables")
 
 IF(IS_ABSOLUTE ${INSTALL_MYSQLDATADIR})
   SET(MYSQL_DATADIR ${INSTALL_MYSQLDATADIR} CACHE PATH
@@ -1788,6 +1827,10 @@ IF(LINUX_UBUNTU)
   # Ubuntu 22.04 has 1.2.11 which is too old.
   IF(LINUX_UBUNTU_VERSION_ID VERSION_LESS "23.04")
     LIST(REMOVE_ITEM SYSTEM_LIBRARIES ZLIB)
+  ENDIF()
+  # Ubuntu 22.04 has too old grpc
+  IF(WITH_INTERNAL AND LINUX_UBUNTU_VERSION_ID VERSION_LESS "24.04")
+    LIST(REMOVE_ITEM SYSTEM_LIBRARIES PROTOBUF)
   ENDIF()
 ENDIF()
 # Do not change it back to "system"
@@ -2148,6 +2191,14 @@ IF(HAVE_ASAN AND MY_COMPILER_IS_CLANG AND WITH_PROTOBUF STREQUAL "bundled")
   ADD_COMPILE_OPTIONS(-mllvm -asan-use-private-alias=1)
 ENDIF()
 
+# Are we using "bundled" ICU? Shared libs currently only used on Linux.
+IF(TARGET icuuc)
+  GET_TARGET_PROPERTY(type icuuc TYPE)
+  IF(type MATCHES "SHARED_LIBRARY")
+    SET(ADD_INSTALL_RPATH_FOR_ICU 1)
+  ENDIF()
+ENDIF()
+
 IF(WITH_PROTOBUF STREQUAL "bundled" OR WITH_FIDO STREQUAL "bundled")
   # Protobuf library is a target, installed to <root>/${INSTALL_PRIV_LIBDIR}
   # INSTALL_RPATH must be set for all binaries linking with libprotobuf.
@@ -2203,6 +2254,25 @@ INCLUDE(maintainer)
 INCLUDE(msvc_cppcheck)
 DO_MSVC_CPPCHECK()
 
+# Silence some warnings for unused performance schema stuff.
+IF(DISABLE_ALL_PSI AND MY_COMPILER_IS_GNU_OR_CLANG)
+  STRING_APPEND(CMAKE_CXX_FLAGS " -Wno-unused-parameter")
+  STRING_APPEND(CMAKE_CXX_FLAGS " -Wno-unused-variable")
+  MY_CHECK_CXX_COMPILER_WARNING("-Wunused-but-set-variable" HAS_WARN_FLAG)
+  IF(HAS_WARN_FLAG)
+    STRING_APPEND(CMAKE_CXX_FLAGS " ${HAS_WARN_FLAG}")
+  ENDIF()
+  MY_CHECK_CXX_COMPILER_WARNING("-Wdocumentation" HAS_WARN_FLAG)
+  IF(HAS_WARN_FLAG)
+    STRING_APPEND(CMAKE_CXX_FLAGS " ${HAS_WARN_FLAG}")
+  ENDIF()
+ENDIF()
+
+# We know that 3.12 generates extra-semi, and that 3.19 does not:
+IF(WITH_PROTOBUF STREQUAL "system" AND "${PROTOBUF_VERSION}" VERSION_LESS 3.19)
+  STRING(REPLACE "-Wextra-semi" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+ENDIF()
+
 IF(WITH_UNIT_TESTS)
   ENABLE_TESTING()
   INCLUDE(googletest)
@@ -2231,27 +2301,30 @@ IF(WITH_ICU STREQUAL "bundled")
   FILE(WRITE "${CMAKE_BINARY_DIR}/${ICUDT_DIR}.lnk" "${ICU_DATA_SOURCE_DIR}")
 ENDIF()
 
-# The hypergraph optimizer is default on only for debug builds.
-IF(CMAKE_BUILD_TYPE_UPPER STREQUAL "DEBUG" OR WITH_DEBUG)
-  SET(WITH_HYPERGRAPH_OPTIMIZER_DEFAULT ON)
-ELSE()
-  SET(WITH_HYPERGRAPH_OPTIMIZER_DEFAULT OFF)
-ENDIF()
+# The inclusion of the hypergraph optimizer is controlled by two flags:
+
+# - WITH_HYPERGRAPH_OPTIMIZER (default ON) controls if the hypergraph
+#   optimizer is available.
+# - ENABLE_HYPERGRAPH_OPTIMIZER (default OFF) controls if the hypergraph
+#   optimizer is the default optimizer enabled in sessions.
 OPTION(WITH_HYPERGRAPH_OPTIMIZER
-  "Allow use of the hypergraph join optimizer"
-  ${WITH_HYPERGRAPH_OPTIMIZER_DEFAULT}
+  "Allow use of the hypergraph join optimizer" ON)
+OPTION(ENABLE_HYPERGRAPH_OPTIMIZER
+  "Enable hypergraph optimizer in OPTIMIZER_SWITCH_DEFAULT" OFF
   )
+IF(ENABLE_HYPERGRAPH_OPTIMIZER)
+  SET(WITH_HYPERGRAPH_OPTIMIZER ON)
+  SET(WITH_HYPERGRAPH_OPTIMIZER ON CACHE BOOL "" FORCE)
+ENDIF()
 
 # Allow SHOW PARSE_TREE on debug build by default.
 IF(CMAKE_BUILD_TYPE_UPPER STREQUAL "DEBUG" OR WITH_DEBUG)
-  SET(WITH_SHOW_PARSE_TREE_DEFAULT ON)
+  OPTION(WITH_SHOW_PARSE_TREE "Allow showing the parse tree" ON)
+ELSEIF(BUILD_IS_SINGLE_CONFIG)
+  OPTION(WITH_SHOW_PARSE_TREE "Allow showing the parse tree" OFF)
 ELSE()
-  SET(WITH_SHOW_PARSE_TREE_DEFAULT OFF)
+  SET(WITH_SHOW_PARSE_TREE_DEFAULT "default")
 ENDIF()
-OPTION(WITH_SHOW_PARSE_TREE
-  "Allow showing the parse tree"
-  ${WITH_SHOW_PARSE_TREE_DEFAULT}
-  )
 
 # We may run clang-tidy on individual .h files. Tell clang to treat them as C++.
 # To generate entries for header files in compile_commands.json:
@@ -2295,7 +2368,16 @@ ADD_SUBDIRECTORY(mysys)
 ADD_SUBDIRECTORY(libmysql)
 # Directory for MySQL Database libraries (Client/Server)
 ADD_SUBDIRECTORY(libs/mysql)
-ADD_SUBDIRECTORY(libchangestreams)
+IF(VS2019 AND WITHOUT_SERVER)
+  # MSVC 19.29 (VS16.11) has bugs, apparently, which make it incapable of
+  # building libs/mysql/sets. We don't need to build server, mysqlbinlog, or
+  # libchangestreams with that version, so in regression runs with this compiler
+  # we enable WITHOUT_SERVER and rely on the condition above to not build
+  # libchangestreams. The condition can be removed when we remove support for
+  # the platform. See also [**] in client/CMakeLists.txt
+ELSE()
+  ADD_SUBDIRECTORY(libchangestreams)
+ENDIF()
 ADD_SUBDIRECTORY(sql-common/oci)
 
 IF(NOT WITHOUT_SERVER)
@@ -2385,7 +2467,7 @@ IF(NOT WITHOUT_SERVER AND WITH_UNIT_TESTS)
       # and several other boost files.
       MY_CHECK_CXX_COMPILER_WARNING("error=maybe-uninitialized" HAS_WARN_FLAG)
       IF(HAS_WARN_FLAG)
-        MY_TARGET_LINK_OPTIONS(server_unittest_library "${HAS_WARN_FLAG}")
+        TARGET_LINK_OPTIONS(server_unittest_library PRIVATE ${HAS_WARN_FLAG})
       ENDIF()
       # The mold linker and RelWithDebInfo build complains about
       # the new expression in Rpl_info_values::init()
@@ -2412,11 +2494,11 @@ IF(NOT WITHOUT_SERVER AND WITH_UNIT_TESTS)
     ENDIF()
     ADD_LIBRARY(server_unittest_library STATIC
       ${DUMMY_SOURCE_FILE} ${MYSQLD_EXTRA_SOURCES})
-    TARGET_LINK_LIBRARIES(server_unittest_library perfschema)
-    TARGET_LINK_LIBRARIES(server_unittest_library sql_main)
-    TARGET_LINK_LIBRARIES(server_unittest_library minchassis)
-    TARGET_LINK_LIBRARIES(server_unittest_library ext::icu)
-    TARGET_LINK_LIBRARIES(server_unittest_library binlog)
+    TARGET_LINK_LIBRARIES(server_unittest_library PUBLIC perfschema)
+    TARGET_LINK_LIBRARIES(server_unittest_library PUBLIC sql_main)
+    TARGET_LINK_LIBRARIES(server_unittest_library PUBLIC minchassis)
+    TARGET_LINK_LIBRARIES(server_unittest_library PUBLIC ext::icu)
+    TARGET_LINK_LIBRARIES(server_unittest_library PUBLIC binlog)
   ENDIF()
 ENDIF()
 
@@ -2445,15 +2527,52 @@ CONFIGURE_FILE(${CMAKE_SOURCE_DIR}/sql/sql_builtin.cc.in
     ${CMAKE_BINARY_DIR}/sql/sql_builtin.cc)
 
 # depends on mysql_version.h to exist
-IF(NOT WITHOUT_SERVER AND WITH_ROUTER)
-  MESSAGE(WARNING
-    "MySQL Router packages for this MySQL release line are discontinued. "
-    "Build and/or use the latest MySQL Router release instead. "
-    "For source builds, use the trunk branch.")
-  ADD_SUBDIRECTORY(router)
+IF(NOT WITHOUT_SERVER)
+  IF(WITH_ROUTER)
+    ADD_SUBDIRECTORY(router)
+  ELSEIF(NOT TARGET harness_net_ts)
+    ADD_SUBDIRECTORY(router/src/harness/include)
+  ENDIF()
 ELSE()
   # Define harness_net_ts target and public include directories.
+  INCLUDE(router/cmake/Plugin.cmake)
   ADD_SUBDIRECTORY(router/src/harness/include)
+ENDIF()
+
+IF(TARGET component_mysql_rest_service)
+  # Both MRS targets exist here, with or without the Router product.
+  MYSQL_INSTALL_TARGET(mysqlrouter_mrs_client
+    DESTINATION ${INSTALL_BINDIR}
+    COMPONENT Test)
+ENDIF()
+
+IF(WITHOUT_SERVER OR NOT WITH_ROUTER)
+  # In case we switch from ON to OFF, we do not want mtr to pick up any
+  # obsolete executables.
+  IF(WIN32)
+    SET(MYSQLROUTER_EXE "mysqlrouter.exe")
+  ELSE()
+    SET(MYSQLROUTER_EXE "mysqlrouter")
+  ENDIF()
+  SET(EXE_DIR ${CMAKE_BINARY_DIR}/runtime_output_directory)
+  IF(BUILD_IS_SINGLE_CONFIG)
+    FILE(REMOVE ${EXE_DIR}/${MYSQLROUTER_EXE})
+  ELSE()
+    FILE(REMOVE
+      ${EXE_DIR}/Debug/${MYSQLROUTER_EXE}
+      ${EXE_DIR}/RelWithDebInfo/${MYSQLROUTER_EXE}
+      ${EXE_DIR}/Release/${MYSQLROUTER_EXE}
+      ${EXE_DIR}/MinSizeRel/${MYSQLROUTER_EXE}
+      )
+  ENDIF()
+
+  # We do not want ctest to pick up obsolete tests.
+  # See similar code for WITH_UNIT_TESTS above.
+  IF(EXISTS "${CMAKE_BINARY_DIR}/router/CTestTestfile.cmake")
+    FILE(GLOB_RECURSE CTEST_TESTFILES
+      "${CMAKE_BINARY_DIR}/router/CTestTestfile.cmake")
+    FILE(REMOVE ${CTEST_TESTFILES})
+  ENDIF()
 ENDIF()
 
 IF(ENABLE_GCOV)

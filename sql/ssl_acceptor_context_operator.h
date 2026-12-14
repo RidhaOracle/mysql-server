@@ -72,8 +72,8 @@ class TLS_channel {
     @retval false initialized ok
 */
   static bool singleton_init(Ssl_acceptor_context_container **out,
-                             std::string channel, Ssl_init_callback *callbacks,
-                             bool db_init);
+                             const std::string &channel,
+                             Ssl_init_callback *callbacks, bool db_init);
 
   /**
     De-initialize the single instance of the acceptor
@@ -90,10 +90,14 @@ class TLS_channel {
     @param [out]    error     SSL Error information
     @param [in]     force     Activate the SSL settings even if this will lead
                               to disabling SSL
+    @param [in]     warn_without_force_pqc
+                              Report when the TLS context does not require
+                              post-quantum key exchange groups
   */
   static void singleton_flush(Ssl_acceptor_context_container *container,
                               std::string channel, Ssl_init_callback *callbacks,
-                              enum enum_ssl_init_error *error, bool force);
+                              enum enum_ssl_init_error *error, bool force,
+                              bool warn_without_force_pqc);
 };
 
 using Ssl_acceptor_context_data_lock = MyRcuLock<Ssl_acceptor_context_data>;

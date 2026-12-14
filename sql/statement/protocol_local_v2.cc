@@ -23,9 +23,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA */
 
 #include <cstddef>
 
+#include "my_sys.h"
 #include "mysql/components/services/log_builtins.h"
+#include "mysqld_error.h"
+#include "scope_guard.h"
 #include "sql-common/my_decimal.h"
+#include "sql/item.h"
+#include "sql/item_func.h"
 #include "sql/sql_class.h"
+#include "sql/sql_lex.h"
 #include "sql/statement/statement.h"
 
 Result_set::Result_set() {} /* purecov: inspected */
@@ -122,12 +128,12 @@ bool Protocol_local_v2::store_string(const char *str, size_t length,
   auto converted =
       convert_and_store(&m_result_set_mem_root, str, length, src_cs, dst_cs);
 
-  if (converted == nullptr) return true;
+  if (converted.str == nullptr) return true;
 
   *m_current_column = converted;
 
-  auto *pointer = std::get_if<char *>(m_current_column);
-  if (pointer == nullptr || *pointer == nullptr) return true;
+  auto *pointer = std::get_if<LEX_CSTRING>(m_current_column);
+  if (pointer == nullptr) return true;
 
   ++m_current_column;
   m_result_set_capacity.add_bytes(length);
@@ -164,7 +170,12 @@ bool Protocol_local_v2::store_decimal(const my_decimal *value, uint prec,
 bool Protocol_local_v2::store_string(const char *str, size_t length,
                                      const CHARSET_INFO *src_cs) {
   const CHARSET_INFO *dst_cs = src_cs;
-  if (m_execute_statement->m_expected_charset != nullptr)
+  /*
+  If the source charset is not binary and expected (destination) charset is
+  set, then convert string to destination charset and store.
+ */
+  if (m_execute_statement->m_expected_charset != nullptr &&
+      src_cs != &my_charset_bin)
     dst_cs = m_execute_statement->m_expected_charset;
 
   return store_string(str, length, src_cs, dst_cs);
@@ -179,12 +190,14 @@ bool Protocol_local_v2::store_datetime(const MYSQL_TIME &time, uint) {
   return store_temporal(time);
 }
 
-bool Protocol_local_v2::store_date(const MYSQL_TIME &time) {
-  return store_temporal(time);
+bool Protocol_local_v2::store_date(const Date_val date) {
+  MYSQL_TIME tm = MYSQL_TIME(date);
+  return store_temporal(tm);
 }
 
-bool Protocol_local_v2::store_time(const MYSQL_TIME &time, uint) {
-  return store_temporal(time);
+bool Protocol_local_v2::store_time(const Time_val time, uint) {
+  MYSQL_TIME tm = MYSQL_TIME(time);
+  return store_temporal(tm);
 }
 
 bool Protocol_local_v2::store_floating_type(double value) {
@@ -251,11 +264,11 @@ bool Protocol_local_v2::send_error(uint, const char *, const char *) {
 int Protocol_local_v2::read_packet() { return 0; /* purecov: inspected */ }
 
 ulong Protocol_local_v2::get_client_capabilities() {
-  return CLIENT_MULTI_RESULTS;
+  return CLIENT_MULTI_RESULTS | CLIENT_PS_MULTI_RESULTS;
 }
 
 bool Protocol_local_v2::has_client_capability(unsigned long capability) {
-  return CLIENT_MULTI_RESULTS & capability;
+  return get_client_capabilities() & capability;
 }
 
 bool Protocol_local_v2::connection_alive() const {
@@ -290,15 +303,14 @@ void Protocol_local_v2::start_row() {
     /* Reuse row. */
     Row<value_t> *row = (*m_data_rows)[m_current_row_index];
     m_current_row = row->get_column_array();
-    memset((void *)m_current_row, 0, sizeof(value_t) * m_column_count);
-    m_current_column = m_current_row;
-
   } else {
     /* Start a new row. */
     m_current_row = static_cast<value_t *>(
         m_result_set_mem_root.Alloc(sizeof(value_t) * m_column_count));
-    m_current_column = m_current_row;
   }
+
+  memset((void *)m_current_row, 0, sizeof(value_t) * m_column_count);
+  m_current_column = m_current_row;
 
   m_current_row_index++;
 }
@@ -436,34 +448,46 @@ bool Protocol_local_v2::send_field_metadata(Send_field *field,
 
   if (m_current_metadata_column == nullptr) return true;
 
-  m_current_metadata_column->database_name = convert_and_store(
+  // Note: since database, column and table name cannot contain \0
+  // (https://dev.mysql.com/doc/refman/en/identifiers.html), strlen can be
+  // used here.
+  auto database_name = convert_and_store(
       &m_result_set_mem_root, field->db_name, strlen(field->db_name),
       system_charset_info, m_execute_statement->m_expected_charset);
-  if (m_current_metadata_column->database_name == nullptr) return true;
+  if (database_name.str == nullptr) return true;
+  m_current_metadata_column->database_name = database_name.str;
 
-  m_current_metadata_column->table_name = convert_and_store(
+  auto table_name = convert_and_store(
       &m_result_set_mem_root, field->table_name, strlen(field->table_name),
       system_charset_info, m_execute_statement->m_expected_charset);
-  if (m_current_metadata_column->table_name == nullptr) return true;
+  if (table_name.str == nullptr) return true;
+  m_current_metadata_column->table_name = table_name.str;
 
-  m_current_metadata_column->original_table_name =
+  auto original_table_name =
       convert_and_store(&m_result_set_mem_root, field->org_table_name,
                         strlen(field->org_table_name), system_charset_info,
                         m_execute_statement->m_expected_charset);
-  if (m_current_metadata_column->original_table_name == nullptr) return true;
+  if (original_table_name.str == nullptr) return true;
+  m_current_metadata_column->original_table_name = original_table_name.str;
 
-  m_current_metadata_column->column_name = convert_and_store(
+  auto column_name = convert_and_store(
       &m_result_set_mem_root, field->col_name, strlen(field->col_name),
       system_charset_info, m_execute_statement->m_expected_charset);
-  if (m_current_metadata_column->column_name == nullptr) return true;
+  if (column_name.str == nullptr) return true;
+  m_current_metadata_column->column_name = column_name.str;
 
-  m_current_metadata_column->original_col_name = convert_and_store(
+  auto original_col_name = convert_and_store(
       &m_result_set_mem_root, field->org_col_name, strlen(field->org_col_name),
       system_charset_info, m_execute_statement->m_expected_charset);
-  if (m_current_metadata_column->original_col_name == nullptr) return true;
+  if (original_col_name.str == nullptr) return true;
+  m_current_metadata_column->original_col_name = original_col_name.str;
 
-  // If there is no expected charset, use the default charset specified cs
-  if (m_execute_statement->m_expected_charset == nullptr) {
+  /*
+   If there is no expected charset or if the source charset is binary, use the
+   default charset specified by the source charset_info cs
+  */
+  if (m_execute_statement->m_expected_charset == nullptr ||
+      cs == &my_charset_bin) {
     // Charset Number.
     m_current_metadata_column->charsetnr = cs->number;
     // Column Length.
@@ -472,7 +496,6 @@ bool Protocol_local_v2::send_field_metadata(Send_field *field,
     // Charset Number.
     m_current_metadata_column->charsetnr =
         m_execute_statement->m_expected_charset->number;
-
     // Column Length.
     uint32 max_length =
         (field->type >= MYSQL_TYPE_TINY_BLOB && field->type <= MYSQL_TYPE_BLOB)
@@ -501,6 +524,73 @@ bool Protocol_local_v2::send_field_metadata(Send_field *field,
 
   ++m_current_metadata_column;
   return false;
+}
+
+bool Protocol_local_v2::send_parameters(List<Item_param> *parameters,
+                                        bool is_sql_prepare) {
+  // SQL EXECUTE ... USING has the user-variable names needed for assignment.
+  // Statement service prepared statements have positional bindings instead.
+  if (is_sql_prepare && m_thd->lex->prepared_stmt_params.elements > 0) {
+    List_iterator_fast<Item_param> parameter_iterator(*parameters);
+    List_iterator_fast<LEX_STRING> user_var_name_iterator(
+        m_thd->lex->prepared_stmt_params);
+
+    Item_param *parameter;
+    LEX_STRING *user_var_name;
+    while ((parameter = parameter_iterator++) &&
+           (user_var_name = user_var_name_iterator++)) {
+      if (!parameter->get_out_param_info()) continue;
+
+      Item_func_set_user_var *set_user_var =
+          new Item_func_set_user_var(*user_var_name, parameter);
+      if (set_user_var->fix_fields(m_thd, nullptr)) return true;
+      if (set_user_var->check(false)) return true;
+      if (set_user_var->update()) return true;
+    }
+
+    return false;
+  }
+
+  if (!has_client_capability(CLIENT_PS_MULTI_RESULTS)) return false;
+
+  List_iterator_fast<Item_param> parameter_iterator(*parameters);
+  mem_root_deque<Item *> out_parameters(m_thd->mem_root);
+  Item_param *parameter;
+  while ((parameter = parameter_iterator++)) {
+    if (parameter->get_out_param_info()) out_parameters.push_back(parameter);
+  }
+
+  if (out_parameters.empty()) return false;
+
+  DBUG_EXECUTE_IF("fail_protocol_local_v2_send_parameters", {
+    // CALL has already set an OK status. Replace it with the injected error.
+    m_thd->get_stmt_da()->reset_diagnostics_area();
+    my_error(ER_UNKNOWN_ERROR, MYF(0));
+    return true;
+  });
+
+  {
+    const uint server_status_mask =
+        SERVER_PS_OUT_PARAMS | SERVER_MORE_RESULTS_EXISTS;
+    const uint saved_server_status = m_thd->server_status & server_status_mask;
+    auto restore_server_status =
+        create_scope_guard([this, saved_server_status] {
+          m_thd->server_status =
+              (m_thd->server_status &
+               ~(SERVER_PS_OUT_PARAMS | SERVER_MORE_RESULTS_EXISTS)) |
+              saved_server_status;
+        });
+    m_thd->server_status |= server_status_mask;
+
+    if (m_thd->send_result_metadata(
+            out_parameters, Protocol::SEND_NUM_ROWS | Protocol::SEND_EOF))
+      return true;
+
+    start_row();
+    if (m_thd->send_result_set_row(out_parameters) || end_row()) return true;
+  }
+
+  return send_eof(m_thd->server_status, 0);
 }
 
 void Protocol_local_v2::clear_resultset_mem_root() {

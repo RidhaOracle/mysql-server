@@ -126,16 +126,16 @@ void dict_table_close_and_drop(
     trx_t *trx,           /*!< in: data dictionary transaction */
     dict_table_t *table); /*!< in/out: table */
 /** Inits the data dictionary module. */
-void dict_init(void);
+void dict_init();
 
 /** Closes the data dictionary module. */
-void dict_close(void);
+void dict_close();
 
 /** Inits the structure for persisting dynamic metadata */
-void dict_persist_init(void);
+void dict_persist_init();
 
 /** Clear the structure */
-void dict_persist_close(void);
+void dict_persist_close();
 
 #ifndef UNIV_HOTBACKUP
 /** Write back the dirty persistent dynamic metadata of the table
@@ -147,7 +147,7 @@ void dict_table_persist_to_dd_table_buffer(dict_table_t *table);
 @param[in]      buffer          buffer to read
 @param[in]      size            size of data in buffer
 @param[in]      metadata        where we store the metadata from buffer */
-void dict_table_read_dynamic_metadata(const byte *buffer, ulint size,
+void dict_table_read_dynamic_metadata(const byte *buffer, size_t size,
                                       PersistentTableMetadata *metadata);
 
 /** Determine bytes of column prefix to be stored in the undo log. Please
@@ -227,13 +227,15 @@ static inline void dict_table_autoinc_persisted_update(dict_table_t *table,
 static inline void dict_table_autoinc_set_col_pos(dict_table_t *table,
                                                   ulint pos);
 
-/** Write redo logs for autoinc counter that is to be inserted, or to
-update some existing smaller one to bigger.
+/** Makes sure that the persisted autoinc value for the table is at least equal
+to `value`. Note that due to innodb_autoinc_preallocate the actually persisted
+value can be larger than required. Also stores the maximum of the real values
+passed to this function in table->autoinc_persisted, so that it can be persisted
+exactly if needed.
 @param[in,out]  table   InnoDB table object
-@param[in]      value   AUTOINC counter to log
-@param[in,out]  mtr     Mini-transaction
-@return true if auto increment needs to be persisted to DD table buffer. */
-bool dict_table_autoinc_log(dict_table_t *table, uint64_t value, mtr_t *mtr);
+@param[in]      value   AUTOINC counter to persist
+*/
+void dict_table_autoinc_persist(dict_table_t *table, uint64_t value);
 
 /** Check if a table has an autoinc counter column.
 @param[in]      table   table
@@ -344,19 +346,6 @@ already be in the dictionary cache.
     to use table->col_names */
     const dict_index_t *index); /*!< in: index to be replaced */
 #endif                          /* !UNIV_HOTBACKUP */
-/** Returns a table object and increments its open handle count.
- NOTE! This is a high-level function to be used mainly from outside the
- 'dict' directory. Inside this directory dict_table_get_low
- is usually the appropriate function.
- @param[in] table_name Table name
- @param[in] dict_locked true=data dictionary locked
- @param[in] try_drop true=try to drop any orphan indexes after
-                                 an aborted online index creation
- @param[in] ignore_err error to be ignored when loading the table
- @return table, NULL if does not exist */
-[[nodiscard]] dict_table_t *dict_table_open_on_name(
-    const char *table_name, bool dict_locked, bool try_drop,
-    dict_err_ignore_t ignore_err);
 
 /** Tries to find an index whose first fields are the columns in the array,
  in the same order and is not marked for deletion and is not the same
@@ -641,14 +630,6 @@ void dict_table_copy_v_types(dtuple_t *tuple, const dict_table_t *table);
 void dict_table_copy_types(dtuple_t *tuple, /*!< in/out: data tuple */
                            const dict_table_t *table); /*!< in: table */
 #ifndef UNIV_HOTBACKUP
-/********************************************************************
-Wait until all the background threads of the given table have exited, i.e.,
-bg_threads == 0. Note: bg_threads_mutex must be reserved when
-calling this. */
-void dict_table_wait_for_bg_threads_to_exit(
-    dict_table_t *table,              /* in: table */
-    std::chrono::microseconds delay); /* in: time to wait between
-                         checks of bg_threads. */
 
 /** Look up an index among already opened tables. Does not attempt to open
 tables that are not available in the dictionary cache.  This behaviour is fine
@@ -865,7 +846,7 @@ static inline void dict_index_set_space(dict_index_t *index, space_id_t space);
  relevant only in the case of many consecutive inserts, as updates
  which make the records bigger might fragment the index.
  @return number of free bytes on page, reserved for updates */
-static inline ulint dict_index_get_space_reserve(void);
+static inline ulint dict_index_get_space_reserve();
 
 /* Online index creation @{ */
 /** Gets the status of online index creation.
@@ -893,9 +874,9 @@ static inline void dict_index_set_online_status(
 [[nodiscard]] ulint dict_index_calc_min_rec_len(
     const dict_index_t *index); /*!< in: index */
 /** Reserves the dictionary system mutex for MySQL. */
-void dict_mutex_enter_for_mysql(void);
+void dict_mutex_enter_for_mysql();
 /** Releases the dictionary system mutex for MySQL. */
-void dict_mutex_exit_for_mysql(void);
+void dict_mutex_exit_for_mysql();
 
 #ifndef UNIV_HOTBACKUP
 /** Create a dict_table_t's stats latch or delay for lazy creation.
@@ -904,13 +885,28 @@ or from a thread that has not shared the table object with other threads.
 @param[in,out]  table   table whose stats latch to create
 @param[in]      enabled if false then the latch is disabled
 and dict_table_stats_lock()/unlock() become noop on this table. */
-void dict_table_stats_latch_create(dict_table_t *table, bool enabled);
+void dict_table_stats_latch_create_lazy(dict_table_t *table, bool enabled);
+
+/** Create a dict_table_t's stats compute mutex or delay for lazy creation.
+This function is only called from either single threaded environment
+or from a thread that has not shared the table object with other threads.
+@param[in,out]  table   table whose stats compute mutex to create
+@param[in]      enabled if false then the latch is disabled
+and dict_table_stats_compute_lock()/unlock() become noop on this table. */
+void dict_table_stats_compute_mutex_create_lazy(dict_table_t *table,
+                                                bool enabled);
 
 /** Destroy a dict_table_t's stats latch.
 This function is only called from either single threaded environment
 or from a thread that has not shared the table object with other threads.
 @param[in,out]  table   table whose stats latch to destroy */
 void dict_table_stats_latch_destroy(dict_table_t *table);
+
+/** Destroy a dict_table_t's stats compute mutex.
+This function is only called from either single threaded environment
+or from a thread that has not shared the table object with other threads.
+@param[in,out]  table   table whose stats compute mutex to destroy */
+void dict_table_stats_compute_mutex_destroy(dict_table_t *table);
 
 /** Lock the appropriate latch to protect a given table's statistics.
 @param[in]      table           table whose stats to lock
@@ -921,6 +917,14 @@ void dict_table_stats_lock(dict_table_t *table, ulint latch_mode);
 @param[in]      table           table whose stats to unlock
 @param[in]      latch_mode      RW_S_LATCH or RW_X_LATCH */
 void dict_table_stats_unlock(dict_table_t *table, ulint latch_mode);
+
+/** Acquire table's statistics compute lock.
+@param[in]      table           table whose stats to lock */
+void dict_table_stats_compute_lock(dict_table_t *table);
+
+/** Unlock the lock locked by dict_table_stats_compute_lock().
+@param[in]      table           table whose stats to unlock */
+void dict_table_stats_compute_unlock(dict_table_t *table);
 
 /** Checks if the database name in two table names is the same.
  @return true if same db name */
@@ -1019,33 +1023,34 @@ extern dict_persist_t *dict_persist;
 /* Dictionary system struct */
 struct dict_sys_t {
 #ifndef UNIV_HOTBACKUP
-  DictSysMutex mutex;          /*!< mutex protecting the data
-                               dictionary; protects also the
-                               disk-based dictionary system tables;
-                               this mutex serializes CREATE TABLE
-                               and DROP TABLE, as well as reading
-                               the dictionary data for a table from
-                               system tables */
-#endif                         /* !UNIV_HOTBACKUP */
-  row_id_t row_id;             /*!< the next row id to assign;
-                               NOTE that at a checkpoint this
-                               must be written to the dict system
-                               header and flushed to a file; in
-                               recovery this must be derived from
-                               the log records */
-  hash_table_t *table_hash;    /*!< hash table of the tables, based
-                               on name */
-  hash_table_t *table_id_hash; /*!< hash table of the tables, based
-                               on id */
-  size_t size;                 /*!< varying space in bytes occupied
-                               by the data dictionary table and
-                               index objects */
-  /** Handler to sys_* tables, they're only for upgrade */
-  dict_table_t *sys_tables;  /*!< SYS_TABLES table */
-  dict_table_t *sys_columns; /*!< SYS_COLUMNS table */
-  dict_table_t *sys_indexes; /*!< SYS_INDEXES table */
-  dict_table_t *sys_fields;  /*!< SYS_FIELDS table */
-  dict_table_t *sys_virtual; /*!< SYS_VIRTUAL table */
+  /** mutex protecting the data dictionary; protects also the disk-based
+  dictionary system tables; this mutex serializes CREATE TABLE and DROP TABLE,
+  as well as reading the dictionary data for a table from system tables */
+  DictSysMutex mutex;
+
+  /** Writes the current value of the row id counter to the dictionary header
+  file page. */
+  virtual void dict_hdr_flush_row_id();
+
+  virtual ~dict_sys_t() = default;
+#endif /* !UNIV_HOTBACKUP */
+
+  /** the next row id to assign; NOTE: we only update the DICT_HDR_ROW_ID header
+  once for every DICT_HDR_ROW_ID_WRITE_MARGIN increments, which means that after
+  crash recovery the value found in this header might be smaller than the value
+  in some of the rows. This is why we add DICT_HDR_ROW_ID_WRITE_MARGIN to it
+  after recovery to prevent duplicates. */
+  std::atomic<row_id_t> row_id;
+
+  /** hash table of the tables, based on name */
+  hash_table_t *table_hash;
+
+  /** hash table of the tables, based on id*/
+  hash_table_t *table_id_hash;
+
+  /** varying space in bytes occupied by the data dictionary table and index
+  objects  */
+  size_t size;
 
   /** Permanent handle to mysql.innodb_table_stats */
   dict_table_t *table_stats;
@@ -1249,7 +1254,7 @@ struct dict_persist_t {
 extern dict_index_t *dict_ind_redundant;
 
 /** Inits dict_ind_redundant. */
-void dict_ind_init(void);
+void dict_ind_init();
 
 /** Converts a database and table name from filesystem encoding (e.g.
 "@code d@i1b/a@q1b@1Kc @endcode", same format as used in  dict_table_t::name)
@@ -1295,10 +1300,6 @@ class DDTableBuffer {
   @param[in]    id      table id
   @return DB_SUCCESS or error code */
   dberr_t remove(table_id_t id);
-
-  /** Truncate the table. We can call it after all the dynamic
-  metadata has been written back to DD table */
-  void truncate(void);
 
   /** Get the buffered metadata for a specific table, the caller
   has to delete the returned std::string object by ut::delete_
@@ -1419,11 +1420,6 @@ void dict_table_load_dynamic_metadata(dict_table_t *table);
 write dirty persistent data of table to mysql.innodb_dynamic_metadata
 accordingly. */
 void dict_persist_to_dd_table_buffer();
-
-/** Sets merge_threshold in the SYS_INDEXES
-@param[in,out]  index           index
-@param[in]      merge_threshold value to set */
-void dict_index_set_merge_threshold(dict_index_t *index, ulint merge_threshold);
 
 #ifdef UNIV_DEBUG
 /** Sets merge_threshold for all indexes in dictionary cache for debug.
@@ -1656,15 +1652,6 @@ static inline bool dict_table_is_partition(const dict_table_t *table);
 @param[in]      index   index object */
 static inline void dict_allocate_mem_intrinsic_cache(dict_index_t *index);
 
-/** @return true if table is InnoDB SYS_* table
-@param[in]      table_id        table id  */
-bool dict_table_is_system(table_id_t table_id);
-
-/** Change the table_id of SYS_* tables if they have been created after
-an earlier upgrade. This will update the table_id by adding DICT_MAX_DD_TABLES
-*/
-void dict_table_change_id_sys_tables();
-
 /** Get the tablespace data directory if set, otherwise empty string.
 @return the data directory */
 [[nodiscard]] std::string dict_table_get_datadir(const dict_table_t *table);
@@ -1715,6 +1702,12 @@ bool dict_index_validate_max_rec_size(const dict_table_t *table,
                                       const size_t page_rec_max,
                                       const size_t page_ptr_max,
                                       size_t &rec_max_size);
+
+#ifndef UNIV_HOTBACKUP
+/** Ensure that new row id generated by dict_sys is at least the specified one
+@param[in]  next_id  Minimum row id to use from now on to avoid conflict */
+void dict_sys_set_min_next_row_id(row_id_t next_id);
+#endif /* !UNIV_HOTBACKUP */
 
 #include "dict0dict.ic"
 

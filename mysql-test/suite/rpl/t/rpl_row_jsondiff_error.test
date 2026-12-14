@@ -3,7 +3,7 @@
 # The following situations should result in errors:
 #
 # E1. A JSON path exists on the master but not on slave, and is
-#     updated/deleted on teh master.
+#     updated/deleted on the master.
 #
 # E2. A JSON path exists on the slave but not on the master, and is
 #     inserted on the master.
@@ -78,6 +78,7 @@ call mtr.add_suppression("Replica: Got error 1610 - ");
 call mtr.add_suppression("Replica: Got error 3648 - ");
 call mtr.add_suppression("Replica: Got error 3649 - ");
 call mtr.add_suppression("Replica: Got error 5 - ");
+call mtr.add_suppression("Change Stream Applier channel stopped because of error");
 
 --echo ######## Test ########
 

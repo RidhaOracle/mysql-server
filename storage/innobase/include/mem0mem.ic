@@ -108,6 +108,7 @@ static inline ulint mem_block_get_start(mem_block_t *block) {
 /** Checks that an object is a memory heap (or a block of it)
 @param[in]      block   Memory heap to check */
 static inline void mem_block_validate(const mem_block_t *block) {
+  ut_ad(block != nullptr);
   if (block->magic_n != MEM_BLOCK_MAGIC_N) {
     ib::fatal error(UT_LOCATION_HERE);
     error << "Memory block is invalid (correctness field value"
@@ -495,8 +496,9 @@ static inline size_t mem_heap_get_size(mem_heap_t *heap) /*!< in: heap */
 static inline char *mem_strdup(const char *str) /*!< in: string to be copied */
 {
   ulint len = strlen(str) + 1;
-  return (static_cast<char *>(
-      memcpy(ut::malloc_withkey(UT_NEW_THIS_FILE_PSI_KEY, len), str, len)));
+  auto *dest = ut::malloc_withkey(UT_NEW_THIS_FILE_PSI_KEY, len);
+  ut_a(dest != nullptr);
+  return (static_cast<char *>(memcpy(dest, str, len)));
 }
 
 /** Makes a NUL-terminated copy of a nonterminated string.
@@ -509,6 +511,9 @@ static inline char *mem_strdupl(const char *str, /*!< in: string to be copied */
   }
   char *s = static_cast<char *>(
       ut::malloc_withkey(UT_NEW_THIS_FILE_PSI_KEY, len + 1));
+
+  ut_a(s != nullptr);
+
   s[len] = 0;
   if (len > 0) {
     memcpy(s, str, len);

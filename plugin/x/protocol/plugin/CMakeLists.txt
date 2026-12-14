@@ -25,10 +25,6 @@ DISABLE_MISSING_PROFILE_WARNING()
 
 INCLUDE(source_files.cmake)
 
-INCLUDE_DIRECTORIES(
-  ${MYSQLX_GENERATE_DIR}
-)
-
 ADD_COMPILE_FLAGS(${PROTOC_PLUGIN_SRC}
   COMPILE_FLAGS "${MYSQLX_PROTOCOL_FLAGS}"
 )
@@ -60,8 +56,13 @@ TARGET_LINK_LIBRARIES(
 # It can be observed with gcc+gold and gcc+lld.
 #
 IF(MY_COMPILER_IS_GNU)
-  MY_TARGET_LINK_OPTIONS(xprotocol_plugin "-Wl,--no-as-needed -lpthread")
+  TARGET_LINK_OPTIONS(xprotocol_plugin PRIVATE -Wl,--no-as-needed -lpthread)
 ENDIF()
+
+SET(XPROTOCOL_TAG_DEPENDENCIES
+  xprotocol_plugin
+  ${MYSQLX_PROTOBUF_PROTO_FILES}
+  ${PROTOBUF_PROTOC_EXECUTABLE})
 
 ADD_CUSTOM_COMMAND(
   OUTPUT "${MYSQLX_GENERATE_DIR}/xprotocol_tags.h"
@@ -73,7 +74,7 @@ ADD_CUSTOM_COMMAND(
        -I "${MYSQLX_PROTOBUF_PROTO_DIR}"
        ${MYSQLX_PROTOBUF_PROTO_FILES}
   DEPENDS
-  xprotocol_plugin
+  ${XPROTOCOL_TAG_DEPENDENCIES}
   COMMENT "Running protocol buffer plugin on all 'proto' files"
   VERBATIM
 )

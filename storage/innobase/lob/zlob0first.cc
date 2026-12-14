@@ -307,6 +307,7 @@ frag_id_t z_first_page_t::alloc_fragment(bool bulk, ulint len,
   for the selected fragment page. */
   fil_addr_t addr1 = frag_page.get_frag_entry();
   fil_addr_t addr2 = entry.get_self_addr();
+  ut_ad(!entry.is_null());
   ut_ad(addr1.is_equal(addr2));
 
   const ulint big_free_len_1 = frag_page.get_big_free_len();
@@ -410,14 +411,6 @@ void z_first_page_t::init_index_entries() {
     entry.init();
     entry.push_back(flst);
   }
-}
-
-void z_first_page_t::load_entry_s(fil_addr_t &addr, z_index_entry_t &entry) {
-  entry.load_s(addr);
-}
-
-void z_first_page_t::load_entry_x(fil_addr_t &addr, z_index_entry_t &entry) {
-  entry.load_x(addr);
 }
 
 /** Deallocate the first page of a compressed LOB. */

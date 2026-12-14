@@ -8,6 +8,8 @@ EXPLAIN
 -> Filter: (rand() < rand())  (cost=0..0 rows=1)
     -> Rows fetched before execution  (cost=0..0 rows=1)
 
+Warnings:
+Note	1003	/* select#1 */ select 1 AS `1` from DUAL  where (rand() < rand())
 #
 # Bug#33535379 Wrong value for RAND() expression when aggregating on empty table.
 #
@@ -132,4 +134,39 @@ r
 0.15522042769493574
 0.620881741513388
 0.6387474552157777
+DROP TABLE t;
+#
+# Bug#35940224: Hypergraph: Semijoin with rand() gives wrong result
+#
+CREATE TABLE t(a INT);
+INSERT INTO t VALUES (0), (1), (2), (0), (1), (2), (0), (1), (2),
+(0), (1), (2), (0), (1), (2), (0), (1), (2),
+(0), (1), (2), (0), (1), (2), (0), (1), (2),
+(0), (1), (2), (0), (1), (2), (0), (1), (2);
+SELECT * FROM t WHERE a IN (SELECT FLOOR(RAND(0) * 2) FROM t);
+a
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
 DROP TABLE t;

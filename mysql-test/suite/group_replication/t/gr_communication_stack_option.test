@@ -43,5 +43,5 @@ SET @@GLOBAL.group_replication_communication_stack= 10;
 --let $assert_cond= "[SELECT @@GLOBAL.group_replication_communication_stack]" = "XCom"
 --source include/assert.inc
 
---disable_warnings ER_WARN_DEPRECATED_SYNTAX ONCE
+--disable_warnings ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT ONCE
 SET @@GLOBAL.group_replication_communication_stack= @group_replication_communication_stack_saved;

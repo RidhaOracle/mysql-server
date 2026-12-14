@@ -512,7 +512,6 @@ call mtr.add_suppression("\\[Warning\\] .*MY-\\d+.* Missing .ibd file for table 
 call mtr.add_suppression("\\[Warning\\] .*MY-\\d+.* Cannot calculate statistics for table .*");
 call mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* Operating system error number 2 in a file operation.");
 call mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* The error means the system cannot find the path specified.");
-call mtr.add_suppression("\\[ERROR\\] .*MY-\\d+.* Cannot open datafile for read-only:");
 
 CREATE TABLE t1(c1 INT,c2 CHAR(1)) PARTITION BY KEY(c1) PARTITIONS 4;
 
@@ -892,7 +891,7 @@ ENGINE=INNODB
 PARTITION BY KEY(col1) PARTITIONS 2;
 
 --disable_warnings
-SELECT * FROM t1 WHERE sha(uuid_short());
+SELECT * FROM t1 WHERE sha2(uuid_short(),256);
 --enable_warnings
 
 DROP TABLE t1;

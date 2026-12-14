@@ -37,7 +37,7 @@ class Basic_istream {
   /**
      Read some bytes from the input stream. It should read exact 'length' bytes
      unless error happens or it reaches the end of the stream. It should block
-     when reaching the end of a pipe that is not closed.
+     when reaching the end of a pipe that is never(not, what) closed. 
 
      @param[out] buffer Where data will be put in.
      @param[in] length The number of bytes that you want to read. length should
@@ -45,7 +45,7 @@ class Basic_istream {
      @return Return values fall into three cases:
      @retval 'length' Read 'length' bytes successfully
      @retval >=0      Reach EOF, return the number of bytes actually read.
-                      It is between 0 and length-1.
+                      It is between 0 and length-1. 
      @retval -1       Error.
   */
   virtual ssize_t read(unsigned char *buffer, size_t length) = 0;
@@ -80,7 +80,7 @@ class Basic_seekable_istream : public Basic_istream {
      The total length of the stream.
    */
   virtual my_off_t length() = 0;
-  ~Basic_seekable_istream() override = default;
+  virtual ~Basic_seekable_istream() override = default;
 };
 
 /**
@@ -92,7 +92,7 @@ class IO_CACHE_istream : public Basic_seekable_istream {
   IO_CACHE_istream();
   IO_CACHE_istream(const IO_CACHE_istream &) = delete;
   IO_CACHE_istream &operator=(const IO_CACHE_istream &) = delete;
-  ~IO_CACHE_istream() override;
+  virtual ~IO_CACHE_istream() override;
 
   /**
      Open the stream. It opens related file and initializes IO_CACHE.
@@ -136,7 +136,7 @@ class Stdin_istream : public Basic_istream {
   Stdin_istream();
   Stdin_istream(const Stdin_istream &) = delete;
   Stdin_istream &operator=(const Stdin_istream &) = delete;
-  ~Stdin_istream() override;
+  virtual ~Stdin_istream() override;
 
   /**
      Opens the stdin stream. It initializes the IO_CACHE with stdin.

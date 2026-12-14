@@ -57,6 +57,7 @@ struct ORDER;
 struct Parse_context;
 class Table_ref;
 union COM_DATA;
+enum class enum_sp_type;
 
 extern "C" int test_if_data_home_dir(const char *dir);
 
@@ -100,10 +101,31 @@ bool mysql_test_parse_for_slave(THD *thd);
 bool is_update_query(enum enum_sql_command command);
 bool is_explainable_query(enum enum_sql_command command);
 bool is_log_table_write_query(enum enum_sql_command command);
+
+/**
+  Return the length of a query string with trailing ';' and whitespace
+  removed. Used by alloc_query() and by callers that need to lex the same
+  trimmed-end view of a query that dispatch_command() sees, while keeping
+  their own buffer pointer (and thus byte offsets) intact.
+*/
+inline size_t trim_trailing_semicolons(const CHARSET_INFO *cs, const char *str,
+                                       size_t length) {
+  while (length > 0 &&
+         (str[length - 1] == ';' || my_isspace(cs, str[length - 1])))
+    length--;
+  return length;
+}
+
 bool alloc_query(THD *thd, const char *packet, size_t packet_length);
-void dispatch_sql_command(THD *thd, Parser_state *parser_state);
+void dispatch_sql_command(THD *thd, Parser_state *parser_state,
+                          bool is_retry = false);
 void mysql_reset_thd_for_next_command(THD *thd);
 void create_table_set_open_action_and_adjust_tables(LEX *lex);
+void add_automatic_sp_privileges(THD *thd, enum_sp_type sp_type,
+                                 const char *db_name, const char *sp_name);
+bool remove_automatic_sp_privileges(THD *thd, enum_sp_type sp_type,
+                                    bool sp_did_not_exist, const char *db_name,
+                                    const char *sp_name);
 int mysql_execute_command(THD *thd, bool first_level = false);
 bool do_command(THD *thd);
 bool dispatch_command(THD *thd, const COM_DATA *com_data,
@@ -294,6 +316,8 @@ bool set_default_charset(HA_CREATE_INFO *create_info,
 // TODO: remove after refactoring of ALTER DATABASE:
 bool set_default_collation(HA_CREATE_INFO *create_info,
                            const CHARSET_INFO *value);
+
+bool sp_process_definer(THD *);
 
 /* Bits in sql_command_flags */
 

@@ -286,9 +286,7 @@ void Pipeline_stats_member_message::decode_payload(const unsigned char *buffer,
   }
   m_transactions_local = (int64)transactions_local_aux;
 
-  while (slider <= end &&
-         static_cast<size_t>(end - slider) >=
-             Plugin_gcs_message::WIRE_PAYLOAD_ITEM_HEADER_SIZE) {
+  while (slider + Plugin_gcs_message::WIRE_PAYLOAD_ITEM_HEADER_SIZE <= end) {
     // Read payload item header to find payload item length.
     decode_payload_item_type_and_length(&slider, &payload_item_type,
                                         &payload_item_length);
@@ -1057,9 +1055,18 @@ int32 Flow_control_module::do_wait() {
     struct timespec delay;
     set_timespec(&delay, 1);
 
+    metrics_handler->increment_flow_control_throttle();
+
+    const uint64_t flow_control_begin = Metrics_handler::get_current_time();
     mysql_mutex_lock(&m_flow_control_lock);
     mysql_cond_timedwait(&m_flow_control_cond, &m_flow_control_lock, &delay);
     mysql_mutex_unlock(&m_flow_control_lock);
+    const uint64_t flow_control_end = Metrics_handler::get_current_time();
+
+    metrics_handler->decrement_flow_control_throttle();
+
+    metrics_handler->add_flow_control_throttle_stats(flow_control_begin,
+                                                     flow_control_end);
   }
 
   return 0;

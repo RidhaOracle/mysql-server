@@ -75,6 +75,7 @@
 #include "mysql/service_mysql_alloc.h"
 #include "mysql/strings/m_ctype.h"
 #include "mysql_version.h"
+#include "mysqld.h"
 #include "mysqld_error.h"
 #include "mysys_err.h"
 #include "sql/auth/auth_acls.h"
@@ -111,6 +112,7 @@
 #endif
 
 #include "sql/server_component/log_builtins_imp.h"
+#include "sql/server_component/mysql_timestamp_imp.h"
 
 #include <mysql/psi/mysql_telemetry_logs_client.h>
 extern PSI_logger_key key_slow_query_logger;
@@ -652,8 +654,8 @@ bool File_query_log::write_general(ulonglong event_utime,
 
   /* Note that my_b_write() assumes it knows the length for this */
   char local_time_buff[iso8601_size];
-  int time_buff_len = make_iso8601_timestamp(local_time_buff, event_utime,
-                                             iso8601_sysvar_logtimestamps);
+  int time_buff_len = Mysql_timestamp_imp::make_iso8601_timestamp(
+      local_time_buff, event_utime, iso8601_sysvar_logtimestamps);
 
   if (my_b_write(&log_file, pointer_cast<uchar *>(local_time_buff),
                  time_buff_len))
@@ -695,7 +697,10 @@ bool File_query_log::write_slow(THD *thd, ulonglong current_utime,
                                 ulonglong query_utime, ulonglong lock_utime,
                                 bool is_command, const char *sql_text,
                                 size_t sql_text_len) {
-  char buff[80], *end;
+  // Allow for all three SET fields, their 64-bit values, and the terminator.
+  char buff[sizeof(",last_insert_id=,insert_id=,timestamp=;\n") +
+            3 * MY_INT64_NUM_DECIMAL_DIGITS];
+  char *end;
   char query_time_buff[22 + 7], lock_time_buff[22 + 7];
   size_t buff_len;
   end = buff;
@@ -706,8 +711,8 @@ bool File_query_log::write_slow(THD *thd, ulonglong current_utime,
   if (!(specialflag & SPECIAL_SHORT_LOG_FORMAT)) {
     char my_timestamp[iso8601_size];
 
-    make_iso8601_timestamp(my_timestamp, current_utime,
-                           iso8601_sysvar_logtimestamps);
+    Mysql_timestamp_imp::make_iso8601_timestamp(my_timestamp, current_utime,
+                                                iso8601_sysvar_logtimestamps);
 
     buff_len = snprintf(buff, sizeof buff, "# Time: %s\n", my_timestamp);
 
@@ -742,13 +747,14 @@ bool File_query_log::write_slow(THD *thd, ulonglong current_utime,
     char end_time_buff[iso8601_size];
 
     if (query_start_utime) {
-      make_iso8601_timestamp(start_time_buff, query_start_utime,
-                             iso8601_sysvar_logtimestamps);
-      make_iso8601_timestamp(end_time_buff, query_start_utime + query_utime,
-                             iso8601_sysvar_logtimestamps);
+      Mysql_timestamp_imp::make_iso8601_timestamp(
+          start_time_buff, query_start_utime, iso8601_sysvar_logtimestamps);
+      Mysql_timestamp_imp::make_iso8601_timestamp(
+          end_time_buff, query_start_utime + query_utime,
+          iso8601_sysvar_logtimestamps);
     } else {
       start_time_buff[0] = '\0'; /* purecov: inspected */
-      make_iso8601_timestamp(
+      Mysql_timestamp_imp::make_iso8601_timestamp(
           end_time_buff, current_utime,
           iso8601_sysvar_logtimestamps); /* purecov: inspected */
     }
@@ -766,6 +772,7 @@ bool File_query_log::write_slow(THD *thd, ulonglong current_utime,
             " Sort_rows: %lu Sort_scan_count: %lu"
             " Created_tmp_disk_tables: %lu"
             " Created_tmp_tables: %lu"
+            " Count_hit_tmp_table_size: %lu "
             " Start: %s End: %s\n",
             query_time_buff, lock_time_buff, (ulong)thd->get_sent_row_count(),
             (ulong)thd->get_examined_row_count(), (ulong)thd->thread_id(),
@@ -802,6 +809,8 @@ bool File_query_log::write_slow(THD *thd, ulonglong current_utime,
                     thd->copy_status_var_ptr->created_tmp_disk_tables),
             (ulong)(thd->status_var.created_tmp_tables -
                     thd->copy_status_var_ptr->created_tmp_tables),
+            (ulong)(thd->status_var.count_hit_tmp_table_size -
+                    thd->copy_status_var_ptr->count_hit_tmp_table_size),
             start_time_buff, end_time_buff) == (uint)-1)
       goto err; /* purecov: inspected */
   }
@@ -826,6 +835,14 @@ bool File_query_log::write_slow(THD *thd, ulonglong current_utime,
           end, -10);
     }
   }
+
+  DBUG_EXECUTE_IF("slow_log_large_insert_ids", {
+    end = buff;
+    end = my_stpcpy(end, ",last_insert_id=");
+    end = longlong10_to_str(LLONG_MIN, end, -10);
+    end = my_stpcpy(end, ",insert_id=");
+    end = longlong10_to_str(LLONG_MIN, end, -10);
+  });
 
   /*
     The timestamp used to only be set when the query had checked the
@@ -1060,8 +1077,6 @@ bool Log_to_csv_event_handler::log_slow(
       lock_time may be truncated without warning here, if greater than
       839 hours (~35 days)
     */
-    MYSQL_TIME t;
-    t.neg = false;
 
     // overflow TIME-max
     DBUG_EXECUTE_IF("slow_log_table_max_rows_examined", {
@@ -1072,15 +1087,17 @@ bool Log_to_csv_event_handler::log_slow(
     /* fill in query_time field */
     query_utime = min((ulonglong)query_utime,
                       (ulonglong)TIME_MAX_VALUE_SECONDS * 1000000LL);
-    calc_time_from_sec(&t, static_cast<long>(query_utime / 1000000LL),
-                       query_utime % 1000000);
-    table->field[SQLT_FIELD_QUERY_TIME]->store_time(&t);
+    Time_val time =
+        Time_val(false, static_cast<uint32_t>(query_utime / 1000000LL),
+                 static_cast<uint32_t>(query_utime % 1000000));
+    table->field[SQLT_FIELD_QUERY_TIME]->store_time(time, 0);
     /* lock_time */
     lock_utime = min((ulonglong)lock_utime,
                      (ulonglong)TIME_MAX_VALUE_SECONDS * 1000000LL);
-    calc_time_from_sec(&t, static_cast<long>(lock_utime / 1000000LL),
-                       lock_utime % 1000000);
-    table->field[SQLT_FIELD_LOCK_TIME]->store_time(&t);
+    time = Time_val(false, static_cast<uint32_t>(lock_utime / 1000000LL),
+                    static_cast<uint32_t>(lock_utime % 1000000));
+
+    table->field[SQLT_FIELD_LOCK_TIME]->store_time(time, 0);
     /* rows_sent */
     table->field[SQLT_FIELD_ROWS_SENT]->store(
         (longlong)thd->get_sent_row_count(), true);
@@ -1310,13 +1327,14 @@ static bool telemetry_logger_log_slow(
     char end_time_buff[iso8601_size];
 
     if (query_start_utime) {
-      make_iso8601_timestamp(start_time_buff, query_start_utime,
-                             iso8601_sysvar_logtimestamps);
-      make_iso8601_timestamp(end_time_buff, query_start_utime + query_utime,
-                             iso8601_sysvar_logtimestamps);
+      Mysql_timestamp_imp::make_iso8601_timestamp(
+          start_time_buff, query_start_utime, iso8601_sysvar_logtimestamps);
+      Mysql_timestamp_imp::make_iso8601_timestamp(
+          end_time_buff, query_start_utime + query_utime,
+          iso8601_sysvar_logtimestamps);
     } else {
       start_time_buff[0] = '\0'; /* purecov: inspected */
-      make_iso8601_timestamp(
+      Mysql_timestamp_imp::make_iso8601_timestamp(
           end_time_buff, current_utime,
           iso8601_sysvar_logtimestamps); /* purecov: inspected */
     }
@@ -1379,8 +1397,10 @@ static bool telemetry_logger_log_slow(
           "created_tmp_tables",
           thd->status_var.created_tmp_tables -
               thd->copy_status_var_ptr->created_tmp_tables);
-
-      /* No count_hit_tmp_table_size in MySQL 8.4 */
+      rec.add_attribute_uint64(
+          "count_hit_tmp_table_size",
+          thd->status_var.count_hit_tmp_table_size -
+              thd->copy_status_var_ptr->count_hit_tmp_table_size);
     }
 
     rec.emit();
@@ -2043,6 +2063,10 @@ static mysql_mutex_t LOCK_error_log;
 // E.g. log_error_dest is "stderr" if we are not logging to file.
 static const char *error_log_file = nullptr;
 
+// This variable is different from log_dia_dest.
+// E.g. log_dia_dest is "stdout" if we are not logging to file.
+static const char *dia_log_file = nullptr;
+
 void discard_error_log_messages() {
   log_sink_buffer_flush(LOG_BUFFER_DISCARD_ONLY);
 }
@@ -2062,13 +2086,15 @@ bool init_error_log() {
 
   if (log_builtins_init() < 0) {
     log_write_errstream(
-        STRING_WITH_LEN("failed to initialize basic error logging"));
+        STRING_WITH_LEN("failed to initialize basic error logging"),
+        LOG_TYPE_ERROR);
     return true;
   } else
     return false;
 }
 
-bool open_error_log(const char *filename, bool get_lock) {
+bool open_error_log(const char *filename, bool get_lock, uint log_type) {
+  assert(log_type != LOG_TYPE_DIAG || log_diagnostic_enable);
   assert(filename);
   int retries = 2, errors = 0;
   MY_STAT f_stat;
@@ -2091,16 +2117,22 @@ bool open_error_log(const char *filename, bool get_lock) {
 
   do {
     errors = 0;
-    if (!my_freopen(filename, "a", stderr)) errors++;
-    if (!my_freopen(filename, "a", stdout)) errors++;
+    if (log_type & LOG_TYPE_ERROR && !my_freopen(filename, "a", stderr))
+      errors++;
+    if (log_type & LOG_TYPE_DIAG && !my_freopen(filename, "a", stdout))
+      errors++;
   } while (retries-- && errors);
 
   if (errors) goto fail;
 
-  /* The error stream must be unbuffered. */
-  setbuf(stderr, nullptr);
-
-  error_log_file = filename;  // Remember name for later reopen
+  /* The stream must be unbuffered. */
+  if (log_type & LOG_TYPE_ERROR) {
+    setbuf(stderr, nullptr);
+    error_log_file = filename;
+  } else if (log_type & LOG_TYPE_DIAG) {
+    setbuf(stdout, nullptr);
+    dia_log_file = filename;
+  }
 
   return false;
 
@@ -2125,19 +2157,22 @@ void destroy_error_log() {
   if (error_log_initialized) {
     error_log_initialized = false;
     error_log_file = nullptr;
+    dia_log_file = nullptr;
     mysql_mutex_destroy(&LOCK_error_log);
     log_builtins_exit();
   }
 }
 
-bool reopen_error_log() {
+static bool reopen_error_log(const char *filename, uint log_type) {
   int component_failures;
   bool result = false;
 
   assert(error_log_initialized);
+  assert(log_type != LOG_TYPE_DIAG || log_diagnostic_enable);
 
-  // call flush function in all logging services
-  if ((component_failures = log_builtins_error_stack_flush()) < 0) {
+  // call flush function in all logging services if we reopen the error log
+  if (log_type & LOG_TYPE_ERROR &&
+      (component_failures = log_builtins_error_stack_flush()) < 0) {
     // If flushing failed and there is a user session, alert the user.
     if (current_thd)
       push_warning_printf(
@@ -2150,9 +2185,9 @@ bool reopen_error_log() {
     LogErr(ERROR_LEVEL, ER_LOG_COMPONENT_FLUSH_FAILED, -component_failures);
   }
 
-  if (error_log_file) {
+  if (filename) {
     mysql_mutex_lock(&LOCK_error_log);
-    result = open_error_log(error_log_file, true);
+    result = open_error_log(filename, true, log_type);
     mysql_mutex_unlock(&LOCK_error_log);
 
     /*
@@ -2163,16 +2198,27 @@ bool reopen_error_log() {
       log_builtins_error_stack_flush() above.
     */
     if (result)
-      my_error(ER_DA_CANT_OPEN_ERROR_LOG, MYF(0), error_log_file, ".",
+      my_error(ER_DA_CANT_OPEN_ERROR_LOG, MYF(0), filename, ".",
                ""); /* purecov: inspected */
   }
 
   return result;
 }
 
-void log_write_errstream(const char *buffer, size_t length) {
+bool reopen_error_log() {
+  if (log_diagnostic_enable)
+    return reopen_error_log(error_log_file, LOG_TYPE_ERROR) ||
+           reopen_error_log(dia_log_file, LOG_TYPE_DIAG);
+
+  return reopen_error_log(error_log_file, LOG_TYPE_ERROR | LOG_TYPE_DIAG);
+}
+
+void log_write_errstream(const char *buffer, size_t length,
+                         enum enum_log_type log_type) {
   DBUG_TRACE;
   DBUG_PRINT("enter", ("buffer: %s", buffer));
+
+  assert(log_type != LOG_TYPE_DIAG || log_diagnostic_enable);
 
   /*
     This must work even if the mutex has not been initialized yet.
@@ -2181,8 +2227,9 @@ void log_write_errstream(const char *buffer, size_t length) {
   */
   if (error_log_initialized) mysql_mutex_lock(&LOCK_error_log);
 
-  fprintf(stderr, "%.*s\n", (int)length, buffer);
-  fflush(stderr);
+  FILE *stream = (log_type == LOG_TYPE_DIAG ? stdout : stderr);
+  fprintf(stream, "%.*s\n", (int)length, buffer);
+  fflush(stream);
 
   if (error_log_initialized) mysql_mutex_unlock(&LOCK_error_log);
 }
@@ -2243,6 +2290,7 @@ int log_vmessage(int log_type [[maybe_unused]], va_list fili) {
 
   ll.count = 0;
   ll.seen = 0;
+  ll.flags = 0;
 
   do {
     dedup = false;

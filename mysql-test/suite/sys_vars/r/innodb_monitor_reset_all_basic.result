@@ -1,3 +1,4 @@
+include/rpl/set_gtid_mode_off.inc
 set global innodb_monitor_disable = All;
 select name, status from information_schema.innodb_metrics;
 name	status
@@ -175,8 +176,6 @@ purge_resume_count	disabled
 purge_truncate_history_count	disabled
 purge_truncate_history_usec	disabled
 undo_truncate_count	disabled
-undo_truncate_start_logging_count	disabled
-undo_truncate_done_logging_count	disabled
 undo_truncate_usec	disabled
 log_lsn_last_flush	disabled
 log_lsn_last_checkpoint	disabled
@@ -684,3 +683,4 @@ icp_match	1
 drop table monitor_test;
 set global innodb_monitor_disable = All;
 set global innodb_monitor_reset_all = all;
+include/rpl/set_gtid_mode_on.inc

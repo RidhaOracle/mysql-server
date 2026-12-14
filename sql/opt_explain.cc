@@ -426,6 +426,7 @@ class Explain_table_base : public Explain {
   bool explain_possible_keys() override;
 
   bool explain_key_parts(int key, uint key_parts);
+  bool explain_key_parts_for_range_scan(const AccessPath *range_scan);
   bool explain_key_and_len_quick(AccessPath *range_scan);
   bool explain_key_and_len_index(int key);
   bool explain_key_and_len_index(int key, uint key_length, uint key_parts);
@@ -846,7 +847,7 @@ bool Explain_setop_result::explain_id() { return Explain::explain_id(); }
 bool Explain_setop_result::explain_table_name() {
   // Get the last of UNION's selects
   Query_block *last_query_block =
-      m_query_term->m_children.back()->query_block();
+      m_query_term->child(m_query_term->child_count() - 1)->query_block();
   ;
   // # characters needed to print select_number of last select
   const int last_length =
@@ -883,14 +884,14 @@ bool Explain_setop_result::explain_table_name() {
       '...,'<last_query_block->select_number>'>\0'
   */
   bool overflow = false;
-  for (auto qt : m_query_term->m_children) {
+  for (size_t idx = 0; idx < m_query_term->child_count(); ++idx) {
     if (len + lastop + op_type_len + last_length >= NAME_CHAR_LEN) {
       overflow = true;
       break;
     }
     len += lastop;
     lastop = snprintf(table_name_buffer + len, NAME_CHAR_LEN - len, "%u,",
-                      qt->query_block()->select_number);
+                      m_query_term->child(idx)->query_block()->select_number);
   }
 
   if (overflow || len + lastop >= NAME_CHAR_LEN) {
@@ -961,14 +962,67 @@ bool Explain_table_base::explain_key_parts(int key, uint key_parts) {
   return false;
 }
 
+/**
+  Append names of the key parts used by a range access path to the current
+  EXPLAIN row.
+
+  For composite range access paths, recursively visit the child range scans and
+  append their used key-part names in the same order as key and key_length.
+
+  @param range_scan Range access path to explain.
+
+  @retval false Success.
+  @retval true  Error while appending a key part name.
+*/
+bool Explain_table_base::explain_key_parts_for_range_scan(
+    const AccessPath *range_scan) {
+  switch (range_scan->type) {
+    case AccessPath::INDEX_RANGE_SCAN:
+    case AccessPath::INDEX_SKIP_SCAN:
+    case AccessPath::GROUP_INDEX_SKIP_SCAN: {
+      const uint key = used_index(range_scan);
+      assert(key != MAX_KEY);
+      return explain_key_parts(key, get_used_key_parts(range_scan));
+    }
+    case AccessPath::INDEX_MERGE: {
+      TABLE *table = range_scan->index_merge().table;
+
+      // Keep the ordering consistent with add_keys_and_lengths_index_merge().
+      for (bool print_primary : {false, true}) {
+        for (AccessPath *child : *range_scan->index_merge().children) {
+          const bool is_primary = table->file->primary_key_is_clustered() &&
+                                  used_index(child) == table->s->primary_key;
+          if (is_primary != print_primary) continue;
+          if (explain_key_parts_for_range_scan(child)) return true;
+        }
+      }
+      return false;
+    }
+    case AccessPath::ROWID_INTERSECTION: {
+      for (AccessPath *child : *range_scan->rowid_intersection().children) {
+        if (explain_key_parts_for_range_scan(child)) return true;
+      }
+      return range_scan->rowid_intersection().cpk_child != nullptr &&
+             explain_key_parts_for_range_scan(
+                 range_scan->rowid_intersection().cpk_child);
+    }
+    case AccessPath::ROWID_UNION: {
+      for (AccessPath *child : *range_scan->rowid_union().children) {
+        if (explain_key_parts_for_range_scan(child)) return true;
+      }
+      return false;
+    }
+    default:
+      assert(false);
+      return false;
+  }
+}
+
 bool Explain_table_base::explain_key_and_len_quick(AccessPath *path) {
-  bool ret = false;
   StringBuffer<512> str_key(cs);
   StringBuffer<512> str_key_len(cs);
 
-  if (used_index(path) != MAX_KEY)
-    ret = explain_key_parts(used_index(range_scan_path),
-                            get_used_key_parts(path));
+  const bool ret = explain_key_parts_for_range_scan(path);
   add_keys_and_lengths(path, &str_key, &str_key_len);
   return (ret || fmt->entry()->col_key.set(str_key) ||
           fmt->entry()->col_key_len.set(str_key_len));
@@ -1912,7 +1966,14 @@ bool explain_single_table_modification(THD *explain_thd, const THD *query_thd,
   const bool is_explain_into =
       explain_thd->lex->explain_format->is_explain_into();
 
-  if (explain_thd->lex->explain_format->is_iterator_based()) {
+  if (query_thd->lex->query_block->get_table_list()->is_json_duality_view()) {
+    my_error(ER_JDV_OPERATION_NOT_SUPPORTED, MYF(0),
+             "EXPLAIN for INSERT/UPDATE/DELETE");
+    return true;
+  }
+
+  if (explain_thd->lex->explain_format->is_iterator_based(explain_thd,
+                                                          query_thd)) {
     // These kinds of queries don't have a JOIN with an iterator tree.
     return ExplainIterator(explain_thd, query_thd, nullptr);
   }
@@ -1962,7 +2023,6 @@ bool explain_single_table_modification(THD *explain_thd, const THD *query_thd,
       // Derived tables and const subqueries are already optimized
       if (!unit->is_optimized() &&
           unit->optimize(explain_thd, /*materialize_destination=*/nullptr,
-                         /*create_iterators=*/false,
                          /*finalize_access_paths=*/true))
         return true; /* purecov: inspected */
     }
@@ -2142,6 +2202,17 @@ static bool ExplainIterator(THD *ethd, const THD *query_thd,
       return true;
     }
   }
+  if (ethd == query_thd && !ethd->lex->is_explain_analyze &&
+      !ethd->lex->explain_format->is_explain_into() &&
+      ethd->lex->explain_format->is_tree()) {
+    StringBuffer<1024> str;
+    print_query_for_explain(query_thd, unit, &str);
+    if (!str.is_empty()) {
+      str.append('\0');
+      push_warning(ethd, Sql_condition::SL_NOTE, ER_YES, str.ptr());
+    }
+  }
+
   return result->send_eof(ethd);
 }
 
@@ -2180,34 +2251,41 @@ class Query_result_null : public Query_result_interceptor {
 */
 void print_query_for_explain(const THD *query_thd, Query_expression *unit,
                              String *str) {
+  const enum_sql_command command = query_thd->query_plan.get_command();
+
   /* Only certain statements can be explained.  */
-  if (query_thd->query_plan.get_command() == SQLCOM_SELECT ||
-      query_thd->query_plan.get_command() == SQLCOM_INSERT_SELECT ||
-      query_thd->query_plan.get_command() == SQLCOM_REPLACE_SELECT ||
-      query_thd->query_plan.get_command() == SQLCOM_DELETE ||
-      query_thd->query_plan.get_command() == SQLCOM_DELETE_MULTI ||
-      query_thd->query_plan.get_command() == SQLCOM_UPDATE ||
-      query_thd->query_plan.get_command() == SQLCOM_UPDATE_MULTI ||
-      query_thd->query_plan.get_command() == SQLCOM_INSERT ||
-      query_thd->query_plan.get_command() == SQLCOM_REPLACE)  // (2)
+  if (command == SQLCOM_SELECT || command == SQLCOM_INSERT_SELECT ||
+      command == SQLCOM_REPLACE_SELECT || command == SQLCOM_DELETE ||
+      command == SQLCOM_DELETE_MULTI || command == SQLCOM_UPDATE ||
+      command == SQLCOM_UPDATE_MULTI || command == SQLCOM_INSERT ||
+      command == SQLCOM_REPLACE)  // (2)
   {
     /*
       The warnings system requires input in utf8, see mysqld_show_warnings().
+      enum_query_type is a bitmap, so combined flags are valid here.
     */
-
-    enum_query_type eqt =
-        enum_query_type(QT_TO_SYSTEM_CHARSET | QT_SHOW_SELECT_NUMBER);
+    auto eqt = enum_query_type(QT_TO_SYSTEM_CHARSET | QT_SHOW_SELECT_NUMBER);
 
     /**
       For DML statements use QT_NO_DATA_EXPANSION to avoid over-simplification.
     */
-    if (query_thd->query_plan.get_command() != SQLCOM_SELECT)
+    if (command != SQLCOM_SELECT) {
       eqt = enum_query_type(eqt | QT_NO_DATA_EXPANSION);
+    }
 
-    if (unit != nullptr) {
-      unit->print(query_thd, str, eqt);
-    } else if (query_thd->query_plan.get_command() == SQLCOM_INSERT ||
-               query_thd->query_plan.get_command() == SQLCOM_REPLACE) {
+    Query_expression *unit_to_print = unit;
+    /*
+      Single-table UPDATE/DELETE use explain_single_table_modification(),
+      which calls ExplainIterator() without a query expression.
+    */
+    if (unit_to_print == nullptr &&
+        (command == SQLCOM_UPDATE || command == SQLCOM_DELETE)) {
+      unit_to_print = query_thd->lex->unit;
+    }
+
+    if (unit_to_print != nullptr) {
+      unit_to_print->print(query_thd, str, eqt);
+    } else if (command == SQLCOM_INSERT || command == SQLCOM_REPLACE) {
       query_thd->lex->query_block->print(query_thd, str, eqt);
     }
   }
@@ -2255,7 +2333,7 @@ bool explain_query(THD *explain_thd, const THD *query_thd,
 
   const bool is_explain_into = lex->explain_format->is_explain_into();
 
-  if (lex->explain_format->is_iterator_based()) {
+  if (lex->explain_format->is_iterator_based(explain_thd, query_thd)) {
     if (lex->is_explain_analyze) {
       if (secondary_engine) {
         my_error(ER_NOT_SUPPORTED_YET, MYF(0),
@@ -2287,11 +2365,15 @@ bool explain_query(THD *explain_thd, const THD *query_thd,
   }
 
   // Non-iterator-based formats are not supported with EXPLAIN ANALYZE.
-  if (lex->is_explain_analyze)
-    my_error(ER_NOT_SUPPORTED_YET, MYF(0),
-             (lex->explain_format->is_hierarchical()
-                  ? "EXPLAIN ANALYZE with JSON format"
-                  : "EXPLAIN ANALYZE with TRADITIONAL format"));
+  if (lex->is_explain_analyze) {
+    if (lex->explain_format->is_hierarchical()) {
+      my_error(ER_EXPLAIN_ANALYZE_JSON_FORMAT_VERSION_NOT_SUPPORTED, MYF(0));
+    } else {
+      my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+               "EXPLAIN ANALYZE with TRADITIONAL format");
+    }
+    return true;
+  }
 
   // Non-iterator-based formats are not supported with the hypergraph
   // optimizer. But we still want to be able to use EXPLAIN with no format

@@ -932,11 +932,6 @@ dberr_t dd_table_load_fk_from_dd(dict_table_t *m_table,
                                  dict_err_ignore_t ignore_err,
                                  bool dict_locked);
 
-/** Set the AUTO_INCREMENT attribute.
-@param[in,out]  se_private_data dd::Table::se_private_data
-@param[in]      autoinc         the auto-increment value */
-void dd_set_autoinc(dd::Properties &se_private_data, uint64_t autoinc);
-
 /** Scan a new dd system table, like mysql.tables...
 @param[in]      thd             THD
 @param[in,out]  mdl             MDL lock
@@ -971,21 +966,6 @@ const char *dd_process_dd_tables_rec_and_mtr_commit(
 const char *dd_process_dd_partitions_rec_and_mtr_commit(
     mem_heap_t *heap, const rec_t *rec, dict_table_t **table,
     dict_table_t *dd_tables, MDL_ticket **mdl, mtr_t *mtr);
-
-/** Process one mysql.columns record and get info to dict_col_t
-@param[in,out]  heap            Temp memory heap
-@param[in]      rec             mysql.columns record
-@param[in,out]  col             dict_col_t to fill
-@param[in,out]  table_id        Table id
-@param[in,out]  col_name        Column name
-@param[in,out]  nth_v_col       Nth v column
-@param[in]      dd_columns      dict_table_t obj of mysql.columns
-@param[in,out]  mtr             Mini-transaction
-@retval true if column is filled */
-bool dd_process_dd_columns_rec(mem_heap_t *heap, const rec_t *rec,
-                               dict_col_t *col, table_id_t *table_id,
-                               char **col_name, ulint *nth_v_col,
-                               const dict_table_t *dd_columns, mtr_t *mtr);
 
 /** Process one mysql.columns record for virtual columns
 @param[in]      heap            temp memory heap
@@ -1458,9 +1438,26 @@ for the named tablespace.
 @param[in]  space_name  tablespace name
 @param[in]  space_id    tablespace id
 @param[in]  state       value to set for key 'state'
-@return DB_SUCCESS or DD_FAILURE. */
+@return DD_SUCCESS or DD_FAILURE. */
 bool dd_tablespace_set_id_and_state(const char *space_name, space_id_t space_id,
                                     dd_space_states state);
+
+/** Set the Space ID and retrieve the attribute state from the `se_private_data`
+of the named tablespace.
+@param[in]  space_name  tablespace name
+@param[in]  space_id    tablespace id
+@param[out] out_state   return the state of tablespace
+@return DD_SUCCESS or DD_FAILURE. */
+[[nodiscard]] bool dd_tablespace_set_space_id_and_get_state(
+    const char *space_name, space_id_t space_id, dd_space_states &out_state);
+
+/** Set Space ID in se_private_data of mysql.tablespaces
+for the named tablespace.
+@param[in]  space_name  tablespace name
+@param[in]  space_id    tablespace id
+@return DD_SUCCESS or DD_FAILURE. */
+[[nodiscard]] bool dd_tablespace_set_space_id(const char *space_name,
+                                              space_id_t space_id);
 
 /** Get state attribute value in dd::Tablespace::se_private_data
 @param[in]     dd_space  dd::Tablespace object

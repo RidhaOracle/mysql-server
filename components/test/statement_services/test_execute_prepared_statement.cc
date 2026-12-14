@@ -21,24 +21,27 @@ You should have received a copy of the GNU General Public License
 along with this program; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA */
 
-#include <inttypes.h>
-#include <stdio.h>
-#include <string.h>
 #include <algorithm>
 #include <cassert>
+#include <cinttypes>
 #include <cstddef>
+#include <cstdio>
+#include <cstring>
 #include <sstream>  // for ostringstream
 #include <string>
 #include <vector>
 
 #include "include/mysql/components/services/bits/stored_program_bits.h"
+#include "mysql/components/services/bits/mysql_thd_attributes_bits.h"
 #include "mysql/components/services/defs/mysql_string_defs.h"
+#include "mysql/components/services/mysql_thd_attributes.h"
 
 #include "field_types.h"
 #include "mysql.h"
 #include "mysql/strings/m_ctype.h"
 #include "mysql/udf_registration_types.h"
 #include "mysql_com.h"
+#include "mysqld_error.h"
 #include "scope_guard.h"
 #include "sql/sql_udf.h"
 #include "template_utils.h"
@@ -66,6 +69,7 @@ REQUIRES_SERVICE_PLACEHOLDER(mysql_udf_metadata);
 #if !defined(NDEBUG)
 REQUIRES_SERVICE_PLACEHOLDER(mysql_debug_keyword_service);
 REQUIRES_SERVICE_PLACEHOLDER(mysql_debug_sync_service);
+REQUIRES_SERVICE_PLACEHOLDER(mysql_thd_attributes);
 #endif
 
 BEGIN_COMPONENT_PROVIDES(test_execute_prepared_statement)
@@ -88,6 +92,7 @@ REQUIRES_SERVICE(mysql_stmt_factory), REQUIRES_SERVICE(mysql_stmt_execute),
 #if !defined(NDEBUG)
     REQUIRES_SERVICE(mysql_debug_keyword_service),
     REQUIRES_SERVICE(mysql_debug_sync_service),
+    REQUIRES_SERVICE(mysql_thd_attributes),
 #endif
     END_COMPONENT_REQUIRES();
 
@@ -105,13 +110,13 @@ static auto test_execute_prepared_statement(UDF_INIT *, UDF_ARGS *arguments,
                                             unsigned char *error) -> char * {
   *error = 1;
 
-  auto statement = my_h_statement{nullptr};
+  auto *statement = my_h_statement{nullptr};
   auto query =
       mysql_cstring_with_length{arguments->args[0], strlen(arguments->args[0])};
 
   if (SERVICE_PLACEHOLDER(mysql_stmt_factory)->init(&statement) != 0) return {};
 
-  Scope_guard free_statement_guard(
+  Scope_guard const free_statement_guard(
       [&] { SERVICE_PLACEHOLDER(mysql_stmt_factory)->close(statement); });
 
   auto rows_per_fetch = size_t{3};
@@ -220,7 +225,7 @@ static auto test_execute_prepared_statement(UDF_INIT *, UDF_ARGS *arguments,
        arg_index++) {
     switch (arguments->arg_type[arg_index]) {
       case STRING_RESULT: {
-        auto value = arguments->args[arg_index];
+        auto *value = arguments->args[arg_index];
         if (SERVICE_PLACEHOLDER(mysql_stmt_bind)
                 ->bind_param(statement, param_index, false,
                              MYSQL_SP_ARG_TYPE_VARCHAR, false, value,
@@ -310,9 +315,6 @@ static auto test_execute_prepared_statement(UDF_INIT *, UDF_ARGS *arguments,
                      MYSQL_SP_ARG_TYPE_TYPED_ARRAY, false, nullptr,
                      sizeof(double), nullptr, 0);
     SERVICE_PLACEHOLDER(mysql_stmt_bind)
-        ->bind_param(statement, param_index, true, MYSQL_SP_ARG_TYPE_INVALID,
-                     false, nullptr, sizeof(double), nullptr, 0);
-    SERVICE_PLACEHOLDER(mysql_stmt_bind)
         ->bind_param(statement, param_index, true, MYSQL_SP_ARG_TYPE_BOOL,
                      false, nullptr, sizeof(double), nullptr, 0);
     SERVICE_PLACEHOLDER(mysql_stmt_bind)
@@ -346,14 +348,48 @@ static auto test_execute_prepared_statement(UDF_INIT *, UDF_ARGS *arguments,
     SERVICE_PLACEHOLDER(mysql_stmt_bind)
         ->bind_param(statement, param_index, true, MYSQL_SP_ARG_TYPE_GEOMETRY,
                      false, nullptr, sizeof(double), nullptr, 0);
-    // Invalid enum to cover the default case
     SERVICE_PLACEHOLDER(mysql_stmt_bind)
-        ->bind_param(statement, param_index, true, 2222, false, nullptr,
-                     sizeof(double), nullptr, 0);
+        ->bind_param(statement, param_index, true, MYSQL_SP_ARG_TYPE_VECTOR,
+                     false, nullptr, sizeof(double), nullptr, 0);
   }
 #endif
 
-  if (auto exec_result = execute_statement(statement, error, result, length);
+#if !defined(NDEBUG)
+  if (SERVICE_PLACEHOLDER(mysql_debug_keyword_service)
+          ->lookup_debug_keyword("fail_protocol_local_v2_send_parameters")) {
+    const bool execution_failed =
+        SERVICE_PLACEHOLDER(mysql_stmt_execute)->execute(statement) != 0;
+
+    uint64_t error_number = 0;
+    const bool got_expected_error =
+        execution_failed &&
+        SERVICE_PLACEHOLDER(mysql_stmt_diagnostics)
+                ->error_number(statement, &error_number) == 0 &&
+        error_number == ER_UNKNOWN_ERROR;
+
+    uint16_t da_status = STATUS_DA_EMPTY;
+    if (SERVICE_PLACEHOLDER(mysql_thd_attributes)
+            ->set(nullptr, "da_status", &da_status) != 0)
+      return {};
+
+    *error = 0;
+    if (!execution_failed) {
+      return print_output(result, length,
+                          "Statement execution unexpectedly succeeded.");
+    }
+
+    if (!got_expected_error)
+      return print_output(
+          result, length,
+          "Statement execution returned unexpected diagnostics.");
+
+    return print_output(
+        result, length,
+        "send_parameters failed as expected with ER_UNKNOWN_ERROR");
+  }
+#endif
+
+  if (auto *exec_result = execute_statement(statement, error, result, length);
       exec_result != nullptr) {
     return exec_result;
   }
@@ -456,8 +492,8 @@ auto test_execute_prepared_statement_init(UDF_INIT *udf_init, UDF_ARGS *,
                                           char *) -> bool {
   if (SERVICE_PLACEHOLDER(mysql_udf_metadata)
           ->result_set(udf_init, "charset", const_cast<char *>("utf8mb4")))
-    return 1;
-  return 0;
+    return true;
+  return false;
 }
 
 static auto init() -> mysql_service_status_t {

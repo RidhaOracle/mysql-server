@@ -50,6 +50,7 @@
 #include "router_component_test.h"
 #include "router_component_testutils.h"
 #include "router_test_helpers.h"
+#include "routing_guidelines_builder.h"
 #include "scope_guard.h"
 #include "tcp_port_pool.h"
 
@@ -328,9 +329,11 @@ class RouterRoutingConnectionCommonTest : public RouterComponentTest {
 
   auto &launch_server(uint16_t cluster_port, const std::string &json_file,
                       uint16_t http_port, size_t number_of_servers = 5) {
-    auto &cluster_node = ProcessManager::launch_mysql_server_mock(
-        get_data_dir().join(json_file).str(), cluster_port, EXIT_SUCCESS, false,
-        http_port);
+    auto &cluster_node =
+        mock_server_spawner().spawn(mock_server_cmdline(json_file)
+                                        .port(cluster_port)
+                                        .http_port(http_port)
+                                        .args());
 
     std::vector<uint16_t> nodes_ports;
     nodes_ports.resize(number_of_servers);
@@ -627,12 +630,18 @@ TEST_F(RouterRoutingConnectionTest, RwListenerSurvivesImmediateStartupClients) {
       client.query_one("select @@port")});
 }
 
+class RouterRoutingEarlyClientFailureTest
+    : public RouterRoutingConnectionTest,
+      public ::testing::WithParamInterface<bool> {};
+
 /**
  * @test
  *      Verify that completion of an early client failure does not close the
- *      RW listener if metadata has loaded a PRIMARY in the meantime.
+ *      RW listener if metadata has loaded a PRIMARY in the meantime, and
+ *      does not block a routing guidelines update while waiting to refresh
+ *      the acceptor.
  */
-TEST_F(RouterRoutingConnectionTest,
+TEST_P(RouterRoutingEarlyClientFailureTest,
        RwListenerStaysOpenWhenMetadataLoadsBeforeEarlyClientFails) {
 #if !HARNESS_SYNC_POINT
   GTEST_SKIP() << "requires Debug synchronization points";
@@ -651,6 +660,28 @@ TEST_F(RouterRoutingConnectionTest,
   SCOPED_TRACE("// [prep] delay metadata server handshake");
   set_connect_exec_time(cluster_nodes_http_ports_[0], kMetadataConnectDelay);
 
+  const bool update_guidelines = GetParam();
+  if (update_guidelines) {
+    SCOPED_TRACE("// [prep] load routing guidelines with the first metadata");
+    const auto guidelines = guidelines_builder::create(
+        {{"primary", "$.server.memberRole = PRIMARY"}},
+        {{"rw",
+          "$.session.targetPort = " + std::to_string(router_rw_port_),
+          {{"round-robin", {"primary"}}}}});
+    auto mock_rest_client = MockServerRestClient(cluster_nodes_http_ports_[0]);
+    JsonDocument globals;
+    globals.Parse(mock_rest_client.get_globals_as_json_string().c_str());
+    auto &allocator = globals.GetAllocator();
+    globals["metadata_schema_version"] = JsonValue(rapidjson::kArrayType)
+                                             .PushBack(2, allocator)
+                                             .PushBack(3, allocator)
+                                             .PushBack(0, allocator);
+    globals.RemoveMember("routing_guidelines");
+    globals.AddMember("routing_guidelines", JsonValue(guidelines, allocator),
+                      allocator);
+    mock_rest_client.set_globals(json_to_string(globals));
+  }
+
   config_generator_->add_sync_point_section();
   SCOPED_TRACE("// [prep] launch router");
   auto config_file = config_generator_->build_config_file(
@@ -663,15 +694,22 @@ TEST_F(RouterRoutingConnectionTest,
   ASSERT_TRUE(wait_for_port_ready(monitoring_port_));
 
   SCOPED_TRACE("// [prep] allow routing to start its acceptors");
-  {
+  auto release_start_acceptors = [&]() {
     IOContext io_ctx;
     RestClient rest_client(io_ctx, mock_http_hostname_, monitoring_port_);
     auto req = rest_client.request_sync(
         HttpMethod::Post,
         std::string("/api/") + kRestAPIVersion +
             "/test/sync-points/routing.before_start_acceptors/release");
-    ASSERT_TRUE(req && req.get_response_code() == HttpStatusCode::Ok);
+    return req && req.get_response_code() == HttpStatusCode::Ok;
+  };
+  // The HTTP listener can open before the REST plugin registers its paths.
+  const auto start_acceptors_deadline = std::chrono::steady_clock::now() + 5s;
+  while (!release_start_acceptors() &&
+         std::chrono::steady_clock::now() < start_acceptors_deadline) {
+    std::this_thread::sleep_for(50ms);
   }
+  ASSERT_TRUE(release_start_acceptors());
 
   SCOPED_TRACE("// [prep] wait until the listener is initially open");
   ASSERT_TRUE(wait_for_port_used(router_rw_port_, 5s));
@@ -722,6 +760,16 @@ TEST_F(RouterRoutingConnectionTest,
   }
   ASSERT_TRUE(sync_point_reached());
 
+  if (update_guidelines) {
+    // Updating guidelines waits for connection completion under the connection
+    // container lock. It must finish while the early client is still paused
+    // before the acceptor refresh, or it could deadlock with the acceptor.
+    SCOPED_TRACE(
+        "// [test] guidelines update finishes before acceptor refresh");
+    ASSERT_TRUE(wait_log_contains(router, "Routing guidelines document updated",
+                                  kMetadataConnectDelay + 10s));
+  }
+
   SCOPED_TRACE("// [test] wait until metadata loads a PRIMARY");
   ASSERT_TRUE(
       wait_log_contains(router, "mode=RW", kMetadataConnectDelay + 10s));
@@ -737,6 +785,10 @@ TEST_F(RouterRoutingConnectionTest,
   EXPECT_TRUE(wait_for_port_ready(router_rw_port_, 2s));
   (void)router;
 }
+
+INSTANTIATE_TEST_SUITE_P(WithAndWithoutGuidelines,
+                         RouterRoutingEarlyClientFailureTest,
+                         ::testing::Bool());
 
 /**
  * @test
@@ -836,6 +888,11 @@ TEST_F(RouterRoutingConnectionTest,
   SCOPED_TRACE("// [test] let routing start its acceptors");
   ASSERT_TRUE(release_sync_point());
   release_sync_point_guard.release();
+
+  SCOPED_TRACE("// [test] wait until routing has actually opened its listener");
+  ASSERT_TRUE(wait_log_contains(
+      router, "Start accepting connections for routing routing:test_default_rw",
+      5s));
 
   SCOPED_TRACE("// [test] the empty PRIMARY set keeps the RW listener closed");
   EXPECT_TRUE(wait_for_port_unused(router_rw_port_, 5s));
@@ -1202,7 +1259,7 @@ TEST_F(RouterRoutingConnectionTest,
   }
 
   ASSERT_TRUE(wait_log_contains(router,
-                                "add destination '127\\.0\\.0\\.1:" +
+                                "Add destination '127\\.0\\.0\\.1:" +
                                     std::to_string(cluster_nodes_ports_[0]) +
                                     "' to quarantine",
                                 5s));
@@ -1278,8 +1335,8 @@ TEST_F(RouterRoutingConnectionTest,
   const auto server_port = cluster_nodes_ports_[0];
   const auto router_port = router_rw_port_;
 
-  auto *server = &ProcessManager::launch_mysql_server_mock(
-      get_data_dir().join(tracefile).str(), server_port, EXIT_SUCCESS);
+  auto *server = &mock_server_spawner().spawn(
+      mock_server_cmdline(tracefile).port(server_port).args());
   ASSERT_NO_FATAL_FAILURE(check_port_ready(*server, server_port));
 
   auto writer = config_writer(conf_dir.name());
@@ -1320,7 +1377,7 @@ TEST_F(RouterRoutingConnectionTest,
 
   ASSERT_TRUE(wait_log_contains(
       router,
-      "add destination '127\\.0\\.0\\.1:" + std::to_string(server_port) +
+      "Add destination '127\\.0\\.0\\.1:" + std::to_string(server_port) +
           "' to quarantine",
       5s));
   ASSERT_TRUE(wait_log_contains(
@@ -1329,8 +1386,8 @@ TEST_F(RouterRoutingConnectionTest,
   ASSERT_TRUE(wait_for_port_unused(router_port, 5s));
 
   SCOPED_TRACE("// restore the static destination");
-  server = &ProcessManager::launch_mysql_server_mock(
-      get_data_dir().join(tracefile).str(), server_port, EXIT_SUCCESS);
+  server = &mock_server_spawner().spawn(
+      mock_server_cmdline(tracefile).port(server_port).args());
   ASSERT_NO_FATAL_FAILURE(check_port_ready(*server, server_port));
 
   std::atomic_bool keep_connecting{true};

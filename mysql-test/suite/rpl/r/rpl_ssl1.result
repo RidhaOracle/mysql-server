@@ -1,3 +1,4 @@
+call mtr.add_suppression("TLS session on channel 'mysql_main' is not using a post-quantum key exchange algorithm; this session may be vulnerable to store-now, decrypt-later attacks");
 include/rpl/init_source_replica.inc
 Warnings:
 Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
@@ -11,7 +12,7 @@ create table t1 (t int);
 include/rpl/sync_to_replica.inc
 STOP REPLICA;
 include/rpl/wait_for_replica_to_stop.inc
-CHANGE REPLICATION SOURCE to SOURCE_USER='replssl',SOURCE_PASSWORD='';
+CHANGE REPLICATION SOURCE to SOURCE_USER='replssl',SOURCE_PASSWORD='', SOURCE_SSL=0;
 Warnings:
 Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
 Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
@@ -97,6 +98,6 @@ SOURCE_SSL_CA ='',
 SOURCE_SSL_CERT='',
 SOURCE_SSL_KEY='',
 SOURCE_SSL_VERIFY_SERVER_CERT=0,
-SOURCE_SSL=0,
+SOURCE_SSL=1,
 SOURCE_TLS_VERSION='';
 include/rpl/deinit.inc

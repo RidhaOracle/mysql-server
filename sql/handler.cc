@@ -65,18 +65,23 @@
 #include "mysql/psi/mysql_file.h"
 #include "mysql/psi/mysql_mutex.h"
 #include "mysql/psi/mysql_table.h"
+#include "sql/session_tracker.h"
+#include "sql/sql_base.h"  // free_io_cache
+#include "sql/sql_bitmap.h"
+#include "sql/sql_class.h"
+#include "sql/sql_error.h"
+#include "sql/sql_lex.h"
+#include "sql/sql_parse.h"   // check_stack_overrun
+#include "sql/sql_plugin.h"  // plugin_foreach
+#include "sql/sql_select.h"  // actual_key_parts
+#include "sql/sql_table.h"   // build_table_filename
+#include "sql/strfunc.h"     // strnncmp_nopads
+
 #include "mysql/psi/mysql_transaction.h"
 #include "mysql/psi/psi_table.h"
 #include "mysql/service_mysql_alloc.h"
 #include "mysql/strings/m_ctype.h"
 #include "mysql_com.h"
-#include "mysql_version.h"  // MYSQL_VERSION_ID
-#include "mysqld_error.h"
-#include "prealloced_array.h"
-#include "sd_notify.h"             // for sysd::notify() calls
-#include "sql/auth/auth_common.h"  // check_readonly() and SUPER_ACL
-#include "sql/binlog.h"            // mysql_bin_log
-#include "sql/check_stack.h"
 #include "sql/clone_handler.h"
 #include "sql/current_thd.h"
 #include "sql/dd/cache/dictionary_client.h"  // dd::cache::Dictionary_client
@@ -89,7 +94,8 @@
 #include "sql/error_handler.h"               // Internal_error_handler
 #include "sql/field.h"
 #include "sql/item.h"
-#include "sql/lock.h"  // MYSQL_LOCK
+#include "sql/join_optimizer/cost_model.h"  // EstimateIndexRangeScanCost
+#include "sql/lock.h"                       // MYSQL_LOCK
 #include "sql/log.h"
 #include "sql/log_event.h"  // Write_rows_log_event
 #include "sql/mdl.h"
@@ -107,18 +113,15 @@
 #include "sql/rpl_replica_commit_order_manager.h"  // Commit_order_manager
 #include "sql/rpl_rli.h"                // is_atomic_ddl_commit_on_slave
 #include "sql/rpl_write_set_handler.h"  // add_pke
+#include "mysql_version.h"  // MYSQL_VERSION_ID
+#include "mysqld_error.h"
+#include "prealloced_array.h"
+#include "sd_notify.h"             // for sysd::notify() calls
+#include "sql/auth/auth_common.h"  // check_readonly() and SUPER_ACL
+#include "sql/binlog.h"            // mysql_bin_log
+#include "sql/check_stack.h"
+
 #include "sql/sdi_utils.h"              // import_serialized_meta_data
-#include "sql/session_tracker.h"
-#include "sql/sql_base.h"  // free_io_cache
-#include "sql/sql_bitmap.h"
-#include "sql/sql_class.h"
-#include "sql/sql_error.h"
-#include "sql/sql_lex.h"
-#include "sql/sql_parse.h"   // check_stack_overrun
-#include "sql/sql_plugin.h"  // plugin_foreach
-#include "sql/sql_select.h"  // actual_key_parts
-#include "sql/sql_table.h"   // build_table_filename
-#include "sql/strfunc.h"     // strnncmp_nopads
 #include "sql/system_variables.h"
 #include "sql/table.h"
 #include "sql/tc_log.h"
@@ -255,7 +258,13 @@ st_plugin_int *remove_hton2plugin(uint slot) {
 }
 
 const char *ha_resolve_storage_engine_name(const handlerton *db_type) {
-  return db_type == nullptr ? "UNKNOWN" : hton2plugin(db_type->slot)->name.str;
+  return db_type == nullptr ||
+                 // May happen in unit tests.
+                 num_hton2plugins() == 0 ||
+                 // May happen in unit tests.
+                 hton2plugin(db_type->slot) == nullptr
+             ? "UNKNOWN"
+             : hton2plugin(db_type->slot)->name.str;
 }
 
 static handlerton *installed_htons[128];
@@ -330,7 +339,8 @@ struct st_sys_tbl_chk_params {
 };
 
 static plugin_ref ha_default_plugin(THD *thd) {
-  if (thd->variables.table_plugin) return thd->variables.table_plugin;
+  if (thd->variables.table_plugin)
+    return thd->variables.table_plugin;
   return my_plugin_lock(thd, &global_system_variables.table_plugin);
 }
 
@@ -353,8 +363,10 @@ handlerton *ha_default_handlerton(THD *thd) {
   return hton;
 }
 
-static plugin_ref ha_default_temp_plugin(THD *thd) {
-  if (thd->variables.temp_table_plugin) return thd->variables.temp_table_plugin;
+plugin_ref ha_default_temp_plugin(THD *thd) {
+  if (thd->variables.temp_table_plugin != nullptr) {
+    return thd->variables.temp_table_plugin;
+  }
   return my_plugin_lock(thd, &global_system_variables.temp_table_plugin);
 }
 
@@ -618,7 +630,9 @@ handler *get_new_handler(TABLE_SHARE *share, bool partitioned, MEM_ROOT *alloc,
     Here the call to current_thd() is ok as we call this function a lot of
     times but we enter this branch very seldom.
   */
-  return get_new_handler(share, partitioned, alloc,
+  return get_new_handler(share, 
+    partitioned,
+    alloc,
                          ha_default_handlerton(current_thd));
 }
 
@@ -919,15 +933,58 @@ void ha_end() {
   my_free(handler_errmsgs);
 }
 
-static bool dropdb_handlerton(THD *, plugin_ref plugin, void *path) {
+static bool dropdb_handlerton(THD *, plugin_ref plugin, void *schema_name) {
   handlerton *hton = plugin_data<handlerton *>(plugin);
   if (hton->state == SHOW_OPTION_YES && hton->drop_database)
-    hton->drop_database(hton, (char *)path);
+    hton->drop_database(hton, static_cast<char *>(schema_name));
+
   return false;
 }
 
-void ha_drop_database(char *path) {
-  plugin_foreach(nullptr, dropdb_handlerton, MYSQL_STORAGE_ENGINE_PLUGIN, path);
+void ha_drop_database(const char *schema_name) {
+  plugin_foreach(nullptr, dropdb_handlerton, MYSQL_STORAGE_ENGINE_PLUGIN,
+                 const_cast<char *>(schema_name));
+}
+
+static bool log_ddl_drop_schema_handletron(THD *, plugin_ref plugin,
+                                           void *schema_name) {
+  handlerton *hton = plugin_data<handlerton *>(plugin);
+  if (hton->state == SHOW_OPTION_YES &&
+      (hton->log_ddl_drop_schema && hton->post_ddl && hton->is_dict_readonly)) {
+    if (hton->is_dict_readonly()) {
+      my_error(ER_READ_ONLY_MODE, MYF(0));
+      return true;
+    }
+    return hton->log_ddl_drop_schema(hton, static_cast<char *>(schema_name));
+  }
+  return false;
+}
+
+bool ha_log_ddl_drop_schema(const char *schema_name) {
+  return plugin_foreach(nullptr, log_ddl_drop_schema_handletron,
+                        MYSQL_STORAGE_ENGINE_PLUGIN,
+                        const_cast<char *>(schema_name));
+}
+
+static bool log_ddl_create_schema_handletron(THD *, plugin_ref plugin,
+                                             void *schema_name) {
+  handlerton *hton = plugin_data<handlerton *>(plugin);
+  if (hton->state == SHOW_OPTION_YES &&
+      (hton->log_ddl_create_schema && hton->post_ddl &&
+       hton->is_dict_readonly)) {
+    if (hton->is_dict_readonly()) {
+      my_error(ER_READ_ONLY_MODE, MYF(0));
+      return true;
+    }
+    return hton->log_ddl_create_schema(hton, static_cast<char *>(schema_name));
+  }
+  return false;
+}
+
+bool ha_log_ddl_create_schema(const char *schema_name) {
+  return plugin_foreach(nullptr, log_ddl_create_schema_handletron,
+                        MYSQL_STORAGE_ENGINE_PLUGIN,
+                        const_cast<char *>(schema_name));
 }
 
 static bool closecon_handlerton(THD *thd, plugin_ref plugin, void *) {
@@ -1932,6 +1989,13 @@ int ha_commit_low(THD *thd, bool all, bool run_after_commit) {
 
     if (is_ha_commit_low_invoking_commit_order(thd, all) ||
         Commit_order_manager::get_rollback_status(thd)) {
+      DBUG_EXECUTE_IF("ha_commit_low_invoking_commit_order_point", {
+        const char act[] =
+            "now signal signal.commit_low_reached wait_for "
+            "signal.commit_low_unblocked";
+        assert(!debug_sync_set_action(current_thd, STRING_WITH_LEN(act)));
+      });
+
       if (Commit_order_manager::wait(thd)) {
         error = 1;
         /*
@@ -2670,6 +2734,49 @@ void HA_CREATE_INFO::init_create_options_from_share(const TABLE_SHARE *share,
   }
   secondary_load = share->secondary_load;
 
+  /* Copy the partitioning information that exists in the table share */
+  if (share->m_part_info != nullptr) {
+    part_info = share->m_part_info->get_clone(current_thd);
+    part_info->part_type = share->m_part_info->part_type;
+    /* copy the attribute names on which partitioning takes place */
+    part_info->list_of_part_fields = share->m_part_info->list_of_part_fields;
+    if (share->m_part_info->list_of_part_fields) {
+      part_info->part_func_string = nullptr;
+      part_info->part_field_list.clear();
+      for (auto &part_name : share->m_part_info->part_field_list) {
+        char *attr =
+            strmake_root(current_thd->mem_root, &part_name, strlen(&part_name));
+        part_info->part_field_list.push_back(attr);
+      }
+    } else {
+      // the arithmetic on part_func_string is to remove the surrounding ``
+      part_info->part_func_string = strmake_root(
+          current_thd->mem_root, share->m_part_info->part_func_string + 1,
+          share->m_part_info->part_func_len - 2);
+      part_info->part_func_len = share->m_part_info->part_func_len;
+    }
+    /* Subpartitioning-related info */
+    part_info->subpart_type = share->m_part_info->subpart_type;
+    part_info->num_subparts = share->m_part_info->num_subparts;
+    /* copy the attribute names on which subpartitioning takes place */
+    part_info->list_of_subpart_fields =
+        share->m_part_info->list_of_subpart_fields;
+    if (share->m_part_info->list_of_subpart_fields) {
+      part_info->subpart_func_string = nullptr;
+      part_info->subpart_field_list.clear();
+      for (auto &subpart_name : share->m_part_info->subpart_field_list) {
+        char *attr = strmake_root(current_thd->mem_root, &subpart_name,
+                                  strlen(&subpart_name));
+        part_info->subpart_field_list.push_back(attr);
+      }
+    } else if (share->m_part_info->subpart_func_string != nullptr) {
+      // the arithmetic on part_func_string is to remove the surrounding ``
+      part_info->subpart_func_string = strmake_root(
+          current_thd->mem_root, share->m_part_info->subpart_func_string + 1,
+          share->m_part_info->subpart_func_len - 2);
+    }
+  }
+
   if (!(used_fields & HA_CREATE_USED_AUTOEXTEND_SIZE)) {
     /* m_implicit_tablespace_autoextend_size = 0 is a valid value. Hence,
     we need a mechanism to indicate the value change. */
@@ -2682,6 +2789,19 @@ void HA_CREATE_INFO::init_create_options_from_share(const TABLE_SHARE *share,
 
   if (secondary_engine_attribute.str == nullptr)
     secondary_engine_attribute = share->secondary_engine_attribute;
+}
+
+bool HA_CREATE_INFO::set_db_type(THD *thd) {
+  if ((options & HA_LEX_CREATE_TMP_TABLE) != 0U) {
+    /* Temporary tables cannot have secondary engine at this stage. This will
+     * later be set if db_type is a secondary engine,
+     * at validate_secondary_engine_temporary_table. */
+    assert(secondary_engine.str == nullptr);
+    db_type = ha_default_temp_handlerton(thd);
+  } else {
+    db_type = ha_default_handlerton(thd);
+  }
+  return false;
 }
 
 /****************************************************************************
@@ -4279,11 +4399,16 @@ void handler::print_error(int error, myf errflag) {
       char child_key_name[NAME_LEN + 1];
       if (get_foreign_dup_key(child_table_name, sizeof(child_table_name),
                               child_key_name, sizeof(child_key_name))) {
-        my_error(ER_FOREIGN_DUPLICATE_KEY_WITH_CHILD_INFO, errflag,
-                 table_share->table_name.str, rec.c_ptr_safe(),
+        my_error(ER_FOREIGN_DUPLICATE_KEY_WITH_CHILD_INFO, 
+          errflag,
+                 
+          table_share->table_name.str, 
+          
+          rec.c_ptr_safe(),
                  child_table_name, child_key_name);
       } else {
-        my_error(ER_FOREIGN_DUPLICATE_KEY_WITHOUT_CHILD_INFO, errflag,
+        my_error(ER_FOREIGN_DUPLICATE_KEY_WITHOUT_CHILD_INFO, 
+          errflag,
                  table_share->table_name.str, rec.c_ptr_safe());
       }
       return;
@@ -4743,6 +4868,10 @@ int handler::ha_check(THD *thd, HA_CHECK_OPT *check_opt) {
     if (!error && (check_opt->sql_flags & TT_FOR_UPGRADE)) return 0;
   }
   return check(thd, check_opt);
+}
+
+int handler::ha_check_foreign_constraints(THD *thd, size_t n_threads) {
+  return check_foreign_constraints(thd, n_threads);
 }
 
 /**
@@ -5988,15 +6117,15 @@ void ha_acl_notify(THD *thd, class Acl_change_notification *data) {
   @return
     Estimated cost of 'index only' scan
 */
-
 double handler::index_only_read_time(uint keynr, double records) {
-  double read_time;
+  const uint index_bytes_per_record =
+      table_share->key_info[keynr].key_length + ref_length;
+
   const uint keys_per_block =
-      (stats.block_size / 2 /
-           (table_share->key_info[keynr].key_length + ref_length) +
-       1);
-  read_time = ((double)(records + keys_per_block - 1) / (double)keys_per_block);
-  return read_time;
+      1 + ((stats.block_size / 2) / index_bytes_per_record);
+
+  return static_cast<double>(records + keys_per_block - 1) /
+         static_cast<double>(keys_per_block);
 }
 
 double handler::table_in_memory_estimate() const {
@@ -6313,26 +6442,19 @@ ha_rows handler::multi_range_read_info_const(uint keyno, RANGE_SEQ_IF *seq,
            is actually 0, so the row estimate may be too high in this
            case. Also note: ranges of the form "x IS NULL" may have more
            than 1 matching row so records_in_range() is called for these.
-        2) SKIP_RECORDS_IN_RANGE will be set when skip_records_in_range or
-           use_index_statistics are true.
-           Ranges of the form "x IS NULL" will not use index statistics
-           because the number of rows with this value are likely to be
-           very different than the values in the index statistics.
-
-      Note: With SKIP_RECORDS_IN_RANGE, use Index statistics if:
-            a) Index statistics is available.
-            b) The range is an equality range but the index is either not
-               unique or all of the keyparts are not used.
+        2) SKIP_RECORDS_IN_RANGE is set.
+           A user request to skip records_in_range() for this range,
+           either by using FORCE INDEX or by setting use_index_statistics,
+           was accepted.
     */
     int keyparts_used = 0;
     if ((range.range_flag & UNIQUE_RANGE) &&  // 1)
         !(range.range_flag & NULL_RANGE))
       rows = 1; /* there can be at most one row */
-    else if (range.range_flag & SKIP_RECORDS_IN_RANGE &&  // 2)
-             !(range.range_flag & NULL_RANGE)) {
-      if ((range.range_flag & EQ_RANGE) &&
-          (keyparts_used = std::popcount(range.start_key.keypart_map)) &&
-          table->key_info[keyno].has_records_per_key(keyparts_used - 1)) {
+    else if (range.range_flag & SKIP_RECORDS_IN_RANGE) {  // 2)
+      if (can_use_index_statistics(table, keyno, range.range_flag,
+                                   range.start_key.keypart_map,
+                                   &keyparts_used)) {
         rows = static_cast<ha_rows>(
             table->key_info[keyno].records_per_key(keyparts_used - 1));
       } else {
@@ -6357,13 +6479,17 @@ ha_rows handler::multi_range_read_info_const(uint keyno, RANGE_SEQ_IF *seq,
   }
 
   assert(total_rows != HA_POS_ERROR);
-  {
+  *flags |= (HA_MRR_USE_DEFAULT_IMPL | HA_MRR_SUPPORT_SORTED);
+
+  // Cost computation.
+  assert(cost->is_zero());
+  if (thd->lex->using_hypergraph_optimizer()) {
+    cost->add_cpu(EstimateIndexRangeScanCost(
+        table, keyno, RangeScanType::kMultiRange, n_ranges, total_rows));
+  } else {
     const Cost_model_table *const cost_model = table->cost_model();
 
     /* The following calculation is the same as in multi_range_read_info(): */
-    *flags |= (HA_MRR_USE_DEFAULT_IMPL | HA_MRR_SUPPORT_SORTED);
-
-    assert(cost->is_zero());
     if (*flags & HA_MRR_INDEX_ONLY)
       *cost = index_scan_cost(keyno, static_cast<double>(n_ranges),
                               static_cast<double>(total_rows));
@@ -7154,10 +7280,7 @@ bool DsMrr_impl::get_disk_sweep_mrr_cost(uint keynr, ha_rows rows, uint flags,
 
   assert(cost->is_zero());
 
-  if (n_full_steps) {
-    get_sort_and_sweep_cost(table, max_buff_entries, cost);
-    cost->multiply(n_full_steps);
-  } else {
+  if (n_full_steps == 0) {
     /*
       Adjust buffer size since only parts of the buffer will be used:
       1. Adjust record estimate for the last scan to reduce likelihood
@@ -7170,6 +7293,17 @@ bool DsMrr_impl::get_disk_sweep_mrr_cost(uint keynr, ha_rows rows, uint flags,
         max<ha_rows>(static_cast<ha_rows>(1.2 * rows_in_last_step), 100);
     *buffer_size = min<ulong>(*buffer_size,
                               static_cast<ulong>(keys_in_buffer) * elem_size);
+  }
+
+  if (h->ha_thd()->lex->using_hypergraph_optimizer()) {
+    cost->add_cpu(EstimateIndexRangeScanCost(
+        table, keynr, RangeScanType::kMultiRange, 1, rows));
+    return false;
+  }
+
+  if (n_full_steps > 0) {
+    get_sort_and_sweep_cost(table, max_buff_entries, cost);
+    cost->multiply(n_full_steps);
   }
 
   Cost_estimate last_step_cost;
@@ -8357,7 +8491,12 @@ static void copy_blob_data(const TABLE *table, const MY_BITMAP *const fields,
                         After calling this function, it will be used to return
                         the value of generated column.
   @param in_purge   whether the function is called by purge thread
-
+  @param[out]    mv_data_ptr When given (not null) and the field
+                          needs to be calculated is a typed array field, it
+                          will contain pointer to field's calculated value.
+  @param[out]    mv_length Length of the data above
+  @param[in]   include_stored_gcols  if true, evaluate both stored and virtual
+                          gcols.  if false, evaluate only virtual gcol.
   @return true in case of error, false otherwise.
 */
 
@@ -8365,7 +8504,8 @@ static bool my_eval_gcolumn_expr_helper(THD *thd, TABLE *table,
                                         const MY_BITMAP *const fields,
                                         uchar *record, bool in_purge,
                                         const char **mv_data_ptr,
-                                        ulong *mv_length) {
+                                        ulong *mv_length,
+                                        bool include_stored_gcols) {
   DBUG_TRACE;
   assert(table && table->vfield);
   assert(!thd->is_error());
@@ -8430,28 +8570,28 @@ static bool my_eval_gcolumn_expr_helper(THD *thd, TABLE *table,
   dbug_tmp_use_all_columns(table, old_maps, table->read_set, table->write_set);
 
   for (Field **vfield_ptr = table->vfield; *vfield_ptr; vfield_ptr++) {
-    Field *field = *vfield_ptr;
+    Field *const field = *vfield_ptr;
+    assert(field->is_gcol());
 
-    // Check if we should evaluate this field
-    if (bitmap_is_set(&fields_to_evaluate, field->field_index()) &&
-        field->is_virtual_gcol()) {
-      assert(field->gcol_info && field->gcol_info->expr_item->fixed);
+    // Skip if not marked
+    if (!bitmap_is_set(&fields_to_evaluate, field->field_index())) continue;
 
-      const type_conversion_status save_in_field_status =
-          field->gcol_info->expr_item->save_in_field(field, false);
-      assert(!thd->is_error() || save_in_field_status != TYPE_OK);
+    // Skip if stored generated column is not asked to be evaluated
+    if (!field->is_virtual_gcol() && !include_stored_gcols) continue;
 
-      /*
-        save_in_field() may return non-zero even if there was no
-        error. This happens if a warning is raised, such as an
-        out-of-range warning when converting the result to the target
-        type of the virtual column. We should stop only if the
-        non-zero return value was caused by an actual error.
-      */
-      if (save_in_field_status != TYPE_OK && thd->is_error()) {
-        res = true;
-        break;
-      }
+    const type_conversion_status save_in_field_status =
+        field->gcol_info->expr_item->save_in_field(field, false);
+    assert(!thd->is_error() || save_in_field_status != TYPE_OK);
+
+    /*
+      save_in_field() may return non-zero if a warning is raised
+      (i.e. out-of-range warning when converting the result to the target
+      type of the virtual column). We should stop only if the
+      non-zero return value was caused by an actual error.
+    */
+    if (save_in_field_status != TYPE_OK && thd->is_error()) {
+      res = true;
+      break;
     }
   }
 
@@ -8551,7 +8691,7 @@ bool handler::my_eval_gcolumn_expr_with_open(THD *thd, const char *db_name,
 
   if (table) {
     retval = my_eval_gcolumn_expr_helper(thd, table, fields, record, true,
-                                         mv_data_ptr, mv_length);
+                                         mv_data_ptr, mv_length, false);
   }
 
   return retval;
@@ -8559,11 +8699,13 @@ bool handler::my_eval_gcolumn_expr_with_open(THD *thd, const char *db_name,
 
 bool handler::my_eval_gcolumn_expr(THD *thd, TABLE *table,
                                    const MY_BITMAP *const fields, uchar *record,
-                                   const char **mv_data_ptr, ulong *mv_length) {
+                                   const char **mv_data_ptr, ulong *mv_length,
+                                   bool include_stored_gcols) {
   DBUG_TRACE;
 
-  const bool res = my_eval_gcolumn_expr_helper(thd, table, fields, record,
-                                               false, mv_data_ptr, mv_length);
+  const bool res =
+      my_eval_gcolumn_expr_helper(thd, table, fields, record, false,
+                                  mv_data_ptr, mv_length, include_stored_gcols);
   return res;
 }
 
@@ -8899,6 +9041,56 @@ const handlerton *SecondaryEngineHandlerton(const THD *thd) {
   return thd->lex->m_sql_cmd->secondary_engine();
 }
 
+std::atomic<const char *> default_secondary_engine_name;
+
+/**
+  Retrieves the secondary engine handlerton if possible.
+
+  @param  thd       Query thd.
+  @param  secondary_engine_in_name  Name of secondary engine if available.
+
+  @retval handlerton    if secondary engine handle found.
+  @retval nullptr       if secondary engine not found.
+*/
+const handlerton *EligibleSecondaryEngineHandlerton(
+    THD *thd, const LEX_CSTRING *secondary_engine_in_name) {
+  // 1st priority - retrieve handlerton cached already in thd.
+  const handlerton *secondary_engine =
+      thd->eligible_secondary_engine_handlerton();
+  if (secondary_engine == nullptr) {
+    // 2nd priority, if secondary engine name provided, then try to
+    // use that  to retrieve handlerton.
+    const LEX_CSTRING *secondary_engine_name = secondary_engine_in_name;
+    LEX_CSTRING cur_name;
+
+    if (secondary_engine_name == nullptr &&
+        default_secondary_engine_name != nullptr) {
+      /** 3rd priority - if no secondary secondary_engine_in_name provided,
+       * attempt to retrieve secondary engine name via
+       * default_secondary_engine_name, if available. */
+      cur_name = to_lex_cstring(default_secondary_engine_name);
+      secondary_engine_name = &cur_name;
+    } else if (secondary_engine_name == nullptr && (thd->lex != nullptr) &&
+               (thd->lex->m_sql_cmd != nullptr)) {
+      /** 4th priority - attempt to retrieve secondary engine name through
+       * eligible_secondary_storage_engine function */
+      secondary_engine_name =
+          thd->lex->m_sql_cmd->eligible_secondary_storage_engine(thd);
+    }
+    /* if secondary_engine_name found via 2,3 or 4th priority lookups, use the
+     * name to retrieve the handlerton */
+    if (secondary_engine_name != nullptr) {
+      plugin_ref ref = ha_resolve_by_name(thd, secondary_engine_name, false);
+      if (ref != nullptr) {
+        thd->set_eligible_secondary_engine_handlerton(
+            plugin_data<handlerton *>(ref));
+        secondary_engine = thd->eligible_secondary_engine_handlerton();
+      }
+    }
+  }
+  return secondary_engine;
+}
+
 /**
   Checks if the database name is reserved word used by SE by invoking
   the handlerton method.
@@ -8944,6 +9136,16 @@ bool ha_check_reserved_db_name(const char *name) {
 */
 bool is_index_access_error(int error) {
   return (error != HA_ERR_END_OF_FILE && error != HA_ERR_KEY_NOT_FOUND);
+}
+
+bool can_use_index_statistics(const TABLE *table, uint keyno, uint range_flag,
+                              key_part_map keypart_map, int *keyparts_used) {
+  *keyparts_used = std::popcount(keypart_map);
+  return (range_flag & EQ_RANGE) &&     // 1) Equality range
+         !(range_flag & NULL_RANGE) &&  // 2) No NULL parts
+         *keyparts_used > 0 &&          // 3a) At least one keypart
+         table->key_info[keyno].has_records_per_key(
+             *keyparts_used - 1);  // 3b) Statistics available
 }
 
 Xa_state_list::Xa_state_list(Xa_state_list::list &populated_by_tc)

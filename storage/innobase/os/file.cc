@@ -100,7 +100,7 @@ bool Compression::is_valid_page_version(uint8_t version) {
   return (version == FIL_PAGE_VERSION_1 || version == FIL_PAGE_VERSION_2);
 }
 
-/** Deserizlise the page header compression meta-data
+/** Deserialise the page header compression meta-data
 @param[in]      page            Pointer to the page header
 @param[out]     control         Deserialised data */
 void Compression::deserialize_header(const byte *page,
@@ -165,7 +165,7 @@ dberr_t Compression::deserialize(bool dblwr_read, byte *src, byte *dst,
   /* The caller doesn't know what to expect */
   if (dst == nullptr) {
     /* Add a safety margin of an additional 50% */
-    ulint n_bytes = header.m_original_size + (header.m_original_size / 2);
+    ulint const n_bytes = header.m_original_size + (header.m_original_size / 2);
 
     dst = reinterpret_cast<byte *>(
         ut::malloc_withkey(UT_NEW_THIS_FILE_PSI_KEY, n_bytes));
@@ -215,7 +215,7 @@ dberr_t Compression::deserialize(bool dblwr_read, byte *src, byte *dst,
         buffer if the data is malformed. According to
         the LZ4 documentation it is a little faster
         than the above function. When recovering from
-        the double write buffer we can afford to us the
+        the double write buffer we can afford to use the
         slower function above. */
 
         ret = LZ4_decompress_fast(reinterpret_cast<char *>(ptr),

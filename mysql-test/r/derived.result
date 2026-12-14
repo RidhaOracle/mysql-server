@@ -1,11 +1,16 @@
-drop table if exists t1,t2,t3;
-select * from (select 2 from DUAL) b;
+include/rpl/set_gtid_mode_off.inc
+select * from (select 2 from DUAL) AS b;
 2
 2
-SELECT 1 as a FROM (SELECT 1 UNION SELECT a) b;
+SELECT 1 as a FROM (SELECT 1 UNION SELECT a) AS b;
 ERROR 42S22: Unknown column 'a' in 'field list'
-SELECT 1 as a FROM (SELECT a UNION SELECT 1) b;
+SELECT 1 as a FROM (SELECT a UNION SELECT 1) AS b;
 ERROR 42S22: Unknown column 'a' in 'field list'
+select dt.a from (select 1 as a) as dt;
+a
+1
+select test.dt.a from (select 1 as a) as dt;
+ERROR 42S22: Unknown column 'test.dt.a' in 'field list'
 CREATE TABLE t1 (a int not null, b char (10) not null);
 insert into t1 values(1,'a'),(2,'b'),(3,'c'),(3,'c');
 CREATE TABLE t2 (a int not null, b char (10) not null);
@@ -590,10 +595,12 @@ ON table3 .`i1`  = table2 .o1
 ) ON table3 .`i2`  = table2 .o1
 ;
 EXPLAIN
--> Covering index lookup on table3 using <auto_key0> (i1='m', i2='m')  (cost=1.25..1.25 rows=1)
-    -> Materialize  (cost=0.902..0.902 rows=2)
-        -> Table scan on cc  (cost=0.702 rows=2)
+-> Covering index lookup on table3 using <auto_key0> (i1 = 'm', i2 = 'm')  (rows=1)
+    -> Materialize  (rows=2)
+        -> Table scan on cc  (rows=2)
 
+Warnings:
+Note	1003	/* select#1 */ select 'm' AS `o1` from (/* select#2 */ select `test`.`cc`.`i1` AS `i1`,`test`.`cc`.`i2` AS `i2` from `test`.`cc`) `table3` where ((`table3`.`i2` = 'm') and (`table3`.`i1` = 'm'))
 SET @@optimizer_switch=@optimizer_switch_saved;
 DROP TABLE cc;
 DROP TABLE C;
@@ -1076,42 +1083,6 @@ f1	f11	f1	f11	f1	f11
 5	5	5	5	5	5
 5	5	5	5	5	5
 5	5	5	5	5	5
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
-9	9	9	9	9	9
 7	7	7	7	7	7
 7	7	7	7	7	7
 7	7	7	7	7	7
@@ -1148,6 +1119,42 @@ f1	f11	f1	f11	f1	f11
 7	7	7	7	7	7
 7	7	7	7	7	7
 7	7	7	7	7	7
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
+9	9	9	9	9	9
 SHOW STATUS LIKE 'Handler_read%';
 Variable_name	Value
 Handler_read_first	0
@@ -2997,15 +3004,15 @@ CREATE TABLE t2 (
 pk INTEGER PRIMARY KEY
 );
 INSERT INTO t2 VALUES (0),(1),(2);
-explain SELECT SHA(pk) IN (SELECT * FROM (SELECT '' FROM t2) a) FROM t1;
+explain SELECT SHA2(pk,256) IN (SELECT * FROM (SELECT '' FROM t2) a) FROM t1;
 id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
 1	PRIMARY	t1	NULL	index	NULL	PRIMARY	4	NULL	3	100.00	Using index
 2	SUBQUERY	<derived3>	NULL	ALL	NULL	NULL	NULL	NULL	3	100.00	NULL
 3	DERIVED	t2	NULL	index	NULL	PRIMARY	4	NULL	3	100.00	Using index
 Warnings:
-Note	1003	/* select#1 */ select <in_optimizer>(sha(`test`.`t1`.`pk`),sha(`test`.`t1`.`pk`) in ( <materialize> (/* select#2 */ select `` from (/* select#3 */ select '' AS `` from `test`.`t2`) `a` where true ), <primary_index_lookup>(sha(`test`.`t1`.`pk`) in <temporary table> on <auto_distinct_key> where ((sha(`test`.`t1`.`pk`) = ``))))) AS `SHA(pk) IN (SELECT * FROM (SELECT '' FROM t2) a)` from `test`.`t1`
-SELECT SHA(pk) IN (SELECT * FROM (SELECT '' FROM t2) a) FROM t1;
-SHA(pk) IN (SELECT * FROM (SELECT '' FROM t2) a)
+Note	1003	/* select#1 */ select <in_optimizer>(sha2(`test`.`t1`.`pk`,256),sha2(`test`.`t1`.`pk`,256) in ( <materialize> (/* select#2 */ select `` from (/* select#3 */ select '' AS `` from `test`.`t2`) `a` where true ), <primary_index_lookup>(sha2(`test`.`t1`.`pk`,256) in <temporary table> on <auto_distinct_key> where ((sha2(`test`.`t1`.`pk`,256) = ``))))) AS `SHA2(pk,256) IN (SELECT * FROM (SELECT '' FROM t2) a)` from `test`.`t1`
+SELECT SHA2(pk,256) IN (SELECT * FROM (SELECT '' FROM t2) a) FROM t1;
+SHA2(pk,256) IN (SELECT * FROM (SELECT '' FROM t2) a)
 0
 0
 0
@@ -4734,6 +4741,178 @@ Cat2	5
 Cat2	7
 NULL	NULL
 DROP TABLE t1;
+# Bug#36557029: Recent failure in check_column_grant_in_table_ref
+CREATE TABLE t (
+a INTEGER GENERATED ALWAYS AS (1) VIRTUAL,
+KEY (a)
+) ENGINE = InnoDB;
+WITH cte1 AS (
+SELECT (SELECT a) AS a
+FROM t AS r
+WHERE a > 0
+GROUP BY r.a, r.a
+)
+SELECT a, a FROM cte1 WHERE cte1.a <= r.a;
+ERROR 42S22: Unknown column 'r.a' in 'where clause'
+DROP TABLE t;
+#
+# Bug#34646522: Literal value with different character set from derived
+#               table causes error
+#
+CREATE TABLE t
+(a VARCHAR(10) CHARACTER SET ascii,
+b VARCHAR(10) CHARACTER SET latin1,
+c VARCHAR(10) CHARACTER SET latin2,
+d VARCHAR(10) CHARACTER SET utf16
+);
+SELECT _utf8mb4 'a' AS a UNION SELECT a FROM t;
+a
+a
+SELECT * FROM (SELECT _utf8mb4 'a' AS a) AS dt UNION SELECT a FROM t;
+a
+a
+SELECT _utf8mb4 'Â±' AS a UNION SELECT a FROM t;
+ERROR HY000: Cannot convert string '\xC3\x82\xC2\xB1' from utf8mb4 to ascii
+SELECT * FROM (SELECT _utf8mb4 'Â±' AS a) AS dt UNION SELECT a FROM t;
+ERROR HY000: Cannot convert string '\xC3\x82\xC2\xB1' from utf8mb4 to ascii
+SELECT _utf8mb4 'a' AS a UNION SELECT b FROM t;
+a
+a
+SELECT * FROM (SELECT _utf8mb4 'a' AS a) AS dt UNION SELECT b FROM t;
+a
+a
+SELECT _utf8mb4 'Â±' AS a UNION SELECT b FROM t;
+a
+Â±
+SELECT * FROM (SELECT _utf8mb4 'Â±' AS a) AS dt UNION SELECT b FROM t;
+a
+Â±
+SELECT _utf8mb4 'a' AS a UNION SELECT c FROM t;
+a
+a
+SELECT * FROM (SELECT _utf8mb4 'a' AS a) AS dt UNION SELECT c FROM t;
+a
+a
+SELECT _utf8mb4 'Â±' AS a UNION SELECT c FROM t;
+ERROR HY000: Cannot convert string '\xC3\x82\xC2\xB1' from utf8mb4 to latin2
+SELECT * FROM (SELECT _utf8mb4 'Â±' AS a) AS dt UNION SELECT c FROM t;
+ERROR HY000: Cannot convert string '\xC2\xB1' from utf8mb4 to latin2
+SELECT _utf8mb4 'a' AS a UNION SELECT d FROM t;
+a
+a
+SELECT * FROM (SELECT _utf8mb4 'a' AS a) AS dt UNION SELECT d FROM t;
+a
+a
+SELECT _latin1 'a' AS a UNION SELECT a FROM t;
+a
+a
+SELECT * FROM (SELECT _latin1 'a' AS a) AS dt UNION SELECT a FROM t;
+a
+a
+SELECT _latin1 'Ã¥' AS a UNION SELECT a FROM t;
+ERROR HY000: Cannot convert string '\xC3\x83\xC2\xA5' from latin1 to ascii
+SELECT * FROM (SELECT _latin1 'Ã¥' AS a) AS dt UNION SELECT a FROM t;
+ERROR HY000: Cannot convert string '\xC3\x83\xC2\xA5' from latin1 to ascii
+SELECT _latin1 'a' AS a UNION SELECT c FROM t;
+a
+a
+SELECT * FROM (SELECT _latin1 'a' AS a) AS dt UNION SELECT c FROM t;
+a
+a
+SELECT _latin1 'Ã¥' AS a UNION SELECT c FROM t;
+ERROR HY000: Cannot convert string '\xC3\x83\xC2\xA5' from latin1 to latin2
+SELECT * FROM (SELECT _latin1 'Ã¥' AS a) AS dt UNION SELECT c FROM t;
+ERROR HY000: Cannot convert string '\xC3\x83\xC2\xA5' from latin1 to latin2
+DROP TABLE t;
+#
+# Bug#38191248: Issue with NULL Detection for DATE-Type Columns in
+#               Derived Tables after Derived Merge
+#
+CREATE TABLE t(id INT PRIMARY KEY, d DATE, t TIME, dt DATETIME);
+INSERT INTO t(id, d, t, dt) VALUES
+(1, '2025-01-01', '00:00:00', '2025-01-01 00:00:00'),
+(2, '2025-01-02', '01:02:03', '2025-01-02 01:02:03');
+SELECT ttt.b,
+t.d,
+COALESCE(NULL, t.d) AS c1,
+COALESCE(ttt.b, t.d) AS c2,
+COALESCE(ttt.b, t.id) AS c3
+FROM t LEFT JOIN
+(SELECT DATE'2024-01-03' AS b
+FROM (SELECT 1) AS tt
+WHERE FALSE) AS ttt
+ON TRUE;
+b	d	c1	c2	c3
+NULL	2025-01-01	2025-01-01	2025-01-01	1
+NULL	2025-01-02	2025-01-02	2025-01-02	2
+SELECT ttt.b,
+t.t,
+COALESCE(NULL, t.t) AS c1,
+COALESCE(ttt.b, t.t) AS c2,
+COALESCE(ttt.b, t.id) AS c3
+FROM t LEFT JOIN
+(SELECT TIME'23:59:59' AS b
+FROM (SELECT 1) AS tt
+WHERE FALSE) AS ttt
+ON TRUE;
+b	t	c1	c2	c3
+NULL	00:00:00	00:00:00	00:00:00	1
+NULL	01:02:03	01:02:03	01:02:03	2
+SELECT ttt.b,
+t.dt,
+COALESCE(NULL, t.dt) AS c1,
+COALESCE(ttt.b, t.dt) AS c2,
+COALESCE(ttt.b, t.id) AS c3
+FROM t LEFT JOIN
+(SELECT TIMESTAMP'2024-01-03 23:59:59' AS b
+FROM (SELECT 1) AS tt
+WHERE FALSE) AS ttt
+ON TRUE;
+b	dt	c1	c2	c3
+NULL	2025-01-01 00:00:00	2025-01-01 00:00:00	2025-01-01 00:00:00	1
+NULL	2025-01-02 01:02:03	2025-01-02 01:02:03	2025-01-02 01:02:03	2
+SET optimizer_switch="derived_merge=off";
+SELECT ttt.b,
+t.d,
+COALESCE(NULL, t.d) AS c1,
+COALESCE(ttt.b, t.d) AS c2,
+COALESCE(ttt.b, t.id) AS c3
+FROM t LEFT JOIN
+(SELECT DATE'2024-01-03' AS b
+FROM (SELECT 1) AS tt
+WHERE FALSE) AS ttt
+ON TRUE;
+b	d	c1	c2	c3
+NULL	2025-01-01	2025-01-01	2025-01-01	1
+NULL	2025-01-02	2025-01-02	2025-01-02	2
+SELECT ttt.b,
+t.t,
+COALESCE(NULL, t.t) AS c1,
+COALESCE(ttt.b, t.t) AS c2,
+COALESCE(ttt.b, t.id) AS c3
+FROM t LEFT JOIN
+(SELECT TIME'23:59:59' AS b
+FROM (SELECT 1) AS tt
+WHERE FALSE) AS ttt
+ON TRUE;
+b	t	c1	c2	c3
+NULL	00:00:00	00:00:00	00:00:00	1
+NULL	01:02:03	01:02:03	01:02:03	2
+SELECT ttt.b,
+t.dt,
+COALESCE(NULL, t.dt) AS c1,
+COALESCE(ttt.b, t.dt) AS c2,
+COALESCE(ttt.b, t.id) AS c3
+FROM t LEFT JOIN
+(SELECT TIMESTAMP'2024-01-03 23:59:59' AS b
+FROM (SELECT 1) AS tt
+WHERE FALSE) AS ttt
+ON TRUE;
+b	dt	c1	c2	c3
+NULL	2025-01-01 00:00:00	2025-01-01 00:00:00	2025-01-01 00:00:00	1
+NULL	2025-01-02 01:02:03	2025-01-02 01:02:03	2025-01-02 01:02:03	2
+SET optimizer_switch=default;
+DROP TABLE t;
 #
 # Bug#36492739: When CTE table is materialized, automatically-created
 #               keys cannot be found
@@ -4778,3 +4957,24 @@ DROP TABLE t1, t2;
 SET max_heap_table_size = DEFAULT;
 SET tmp_table_size = DEFAULT;
 SET internal_tmp_mem_storage_engine = DEFAULT;
+#
+# Bug 38911659 - Assertion Failure in
+# Table_ref::create_materialized_table
+#
+CREATE TABLE v0 (v1 CHAR);
+INSERT INTO v0 (v1) VALUES ('x'), (NULL), (v1), (NULL);
+UPDATE v0
+SET v1 = 'x' IN (
+SELECT v1
+FROM (
+SELECT v1
+FROM v0 AS v3 NATURAL JOIN v0 AS v4 NATURAL JOIN v0
+UNION SELECT v1
+) AS v2
+);
+SELECT v1, COUNT(*) AS count FROM v0 GROUP BY v1;
+v1	count
+0	3
+1	1
+DROP TABLE v0;
+include/rpl/set_gtid_mode_on.inc

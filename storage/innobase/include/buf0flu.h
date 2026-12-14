@@ -34,10 +34,16 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef buf0flu_h
 #define buf0flu_h
 
+#include <atomic>
+
 #include "buf0types.h"
+#include "log0types.h" /* lsn_t */
 #include "univ.i"
 #include "ut0byte.h"
+#include "ut0cpu_cache.h"
+#include "ut0link_buf.h"
 
+#include <memory>
 #ifndef UNIV_HOTBACKUP
 /** Checks if the page_cleaner is in active state. */
 bool buf_flush_page_cleaner_is_active();
@@ -54,6 +60,9 @@ extern os_event_t buf_flush_event;
 
 /** Event to wait for one flushing step */
 extern os_event_t buf_flush_tick_event;
+
+/** lsn that indicates there is need to do sync flush operation */
+extern std::atomic<lsn_t> requested_sync_flush_lsn;
 
 class Alter_stage;
 
@@ -170,14 +179,6 @@ static inline void buf_flush_note_modification(buf_block_t *block,
                                                lsn_t start_lsn, lsn_t end_lsn,
                                                Flush_observer *observer);
 
-/** This function should be called when recovery has modified a buffer page.
-@param[in]      block           block which is modified
-@param[in]      start_lsn       start lsn of the first mtr in a set of mtr's
-@param[in]      end_lsn         end lsn of the last mtr in the set of mtr's */
-static inline void buf_flush_recv_note_modification(buf_block_t *block,
-                                                    lsn_t start_lsn,
-                                                    lsn_t end_lsn);
-
 /** Returns true if the file page block is immediately suitable for replacement,
 i.e., the transition FILE_PAGE => NOT_USED allowed. The caller must hold the
 LRU list and block mutexes.
@@ -209,14 +210,6 @@ void buf_flush_page_cleaner_init();
 bool buf_flush_validate(buf_pool_t *buf_pool);
 #endif /* UNIV_DEBUG || UNIV_BUF_DEBUG */
 
-/** Initialize the red-black tree to speed up insertions into the flush_list
- during recovery process. Should be called at the start of recovery
- process before any page has been read/written. */
-void buf_flush_init_flush_rbt(void);
-
-/** Frees up the red-black tree. */
-void buf_flush_free_flush_rbt(void);
-
 /** Writes a flushable page asynchronously from the buffer pool to a file.
 NOTE: 1. in simulated aio we must call os_aio_simulated_wake_handler_threads
 after we have posted a batch of writes! 2. buf_page_get_mutex(bpage) must be
@@ -239,14 +232,6 @@ Requires buf_page_get_mutex(bpage).
 [[nodiscard]] bool buf_flush_ready_for_flush(buf_page_t *bpage,
                                              buf_flush_t flush_type);
 
-/** Check if there are any dirty pages that belong to a space id in the flush
- list in a particular buffer pool.
- @return number of dirty pages present in a single buffer pool */
-ulint buf_pool_get_dirty_pages_count(
-    buf_pool_t *buf_pool,      /*!< in: buffer pool */
-    space_id_t id,             /*!< in: space id to check */
-    Flush_observer *observer); /*!< in: flush observer to check */
-
 /** Executes fsync for all tablespaces, to fsync all pages written to disk. */
 void buf_flush_fsync();
 
@@ -262,6 +247,34 @@ are not changed in background.
 @return true if all flush lists were empty. */
 bool buf_are_flush_lists_empty_validate();
 
+#ifdef UNIV_DEBUG
+/** Counts how many dirty pages that belong to a tablespace with a specified ID
+are in all BufferPool instances.
+@param[in] space_id ID of tablespace for which to count the dirty pages.
+@return number of dirty pages present in all BufferPool instances. */
+size_t buf_flush_get_dirty_pages_count_for_space(space_id_t space_id);
+#endif /* UNIV_DEBUG */
+
+/** Flushes all dirty pages inside all buffer pool instances belonging to a
+given tablespace or belonging to the specified flush observer. This will handle
+all pages that were dirty before this call - in case there are more pages made
+dirty during the call, they may get not flushed. Exactly one of @p id and @p
+observer can be specified valid. If a transaction is specified, its flush
+observer must be the same as specified in the @p observer and it will be used to
+check if the transaction was interrupted, and in such case:
+- if @p observer is not nullptr, the dirty pages are removed from the flush
+list. The pages still remain dirty and a part of LRU and are evicted from the
+list as they age towards the tail of the LRU.
+- otherwise all not yet processed dirty pages will be left in the flush list.
+@param[in]  id          Tablespace ID to flush pages from or SPACE_UNKNOWN iff
+                        the @p observer is not nullptr.
+@param[in]  observer    Pointer to a FlushObserver to identify specific pages
+                        or nullptr.
+@param[in]  trx         Pointer to a transaction to check if the operation was
+                        interrupted or nullptr if such checks should not be
+                        performed. */
+void buf_flush_pages(space_id_t id, Flush_observer *observer, const trx_t *trx);
+
 /** We use Flush_observer to track flushing of non-redo logged pages in bulk
 create index(btr0load.cc).Since we disable redo logging during a index build,
 we need to make sure that all dirty pages modified by the index build are
@@ -270,12 +283,11 @@ flushed to disk before any redo logged operations go to the index. */
 class Flush_observer {
  public:
   /** Constructor
-  @param[in] space_id   table space id
   @param[in] trx                trx instance
   @param[in,out] stage PFS progress monitoring instance, it's used by
   ALTER TABLE. It is passed to log_preflush_pool_modified_pages() for
   accounting. */
-  Flush_observer(space_id_t space_id, trx_t *trx, Alter_stage *stage) noexcept;
+  Flush_observer(const trx_t &trx, Alter_stage *stage) noexcept;
 
   /** Destructor */
   ~Flush_observer() noexcept;
@@ -316,6 +328,9 @@ class Flush_observer {
   @param[in]    bpage           buffer page flushed */
   void notify_remove(buf_pool_t *buf_pool, buf_page_t *bpage);
 
+  /** Returns the transaction the observer was created for. */
+  const trx_t &get_trx() const { return m_trx; }
+
  private:
   using Counter = std::atomic_int;
   using Counters = std::vector<Counter, ut::allocator<Counter>>;
@@ -324,11 +339,8 @@ class Flush_observer {
   [[nodiscard]] bool validate() const noexcept;
 #endif /* UNIV_DEBUG */
 
-  /** Tablespace ID. */
-  space_id_t m_space_id{};
-
   /** Trx instance */
-  trx_t *m_trx{};
+  const trx_t &m_trx;
 
   /** Performance schema accounting object, used by ALTER TABLE.
   If not nullptr, then stage->begin_phase_flush() will be called initially,
@@ -351,6 +363,88 @@ class Flush_observer {
 };
 
 lsn_t get_flush_sync_lsn() noexcept;
+
+// Forward declaration.
+class Buf_flush_list_added_lsns;
+
+// Simplified type alias for the aligned unique_ptr
+using Buf_flush_list_added_lsns_aligned_ptr =
+    std::unique_ptr<Buf_flush_list_added_lsns,
+                    ut::detail::Aligned_deleter<Buf_flush_list_added_lsns>>;
+
+/** Tracks the concurrent executions of adding dirty pages to the flush lists.
+It allows to relax order in which dirty pages have to be added to the flush
+lists and helps in advancing the checkpoint LSN.
+Note : Earlier it was known as recent_closed buffer. */
+class Buf_flush_list_added_lsns {
+ public:
+  /** Factory method that creates a dynamically allocated instance that is
+  aligned to the cache line boundary. This is needed since C++17 doesn't
+  guarantee allocating aligned types dynamically */
+  static Buf_flush_list_added_lsns_aligned_ptr create();
+
+  /** Assume that the start_lsn is the start lsn of the first mini-transaction,
+  for which report_added(mtr.start_lsn, mtr.end_lsn) was not yet called.
+  Before the call smallest_not_added_lsn() can't be larger than start_lsn.
+  During the call smallest_not_added_lsn() becomes start_lsn.
+  @param[in]   start_lsn   LSNs that are already flushed.*/
+  void assume_added_up_to(lsn_t start_lsn);
+
+  /** Used to report that we know that all changes in a specified range of lsns
+  were already applied to pages in BP and all these pages were already added to
+  corresponding flush lists. The committing mtr should use this function to
+  report that it has added all the pages that it has dirtied to corresponding
+  flush lists already.
+  The newest_modification should be the mtr->commit_lsn().
+  The oldest_modification should be the start_lsn assigned to the mtr
+  (which equals commit_lsn() of the previous mtr).
+
+  Information from these reports is used by smallest_not_added_lsn() to
+  establish the smallest not yet reported lsn, which in turn can be used by page
+  cleaners, or other mtrs which are currently waiting for their turn in
+  wait_to_add().
+  @param[in]    oldest_modification    start lsn of the range
+  @param[in]    newest_modification    end lsn fo the range */
+  void report_added(lsn_t oldest_modification, lsn_t newest_modification);
+
+  /** The flush lists are not completely sorted, and the amount of disorder is
+  limited by the order_lag() - which is controlled by immutable
+  srv_buf_flush_list_added_size  sysvar - in the following way. If page A is
+  added before page B in a flush_list, then it must hold that
+  A.oldest_modification returned value < B.oldest_modification.
+  @return the maximum lsn distance the subsequent elements of the flush list can
+  lag behind the first element w.r.t. oldest_modification */
+  uint64_t order_lag();
+
+  /** Return lsn up to which we know that all dirty pages with smaller
+  oldest_modification were added to the flush list.
+  @return The smallest lsn for which there was no call to assume_added_up_to(y)
+  with lsn<y nor to report_added(x,y) with x<=lsn<y yet */
+  lsn_t smallest_not_added_lsn();
+
+  /** Wait until it is safe to add dirty pages with a given oldest_modification
+  lsn to flush list without exceeding the disorder limit imposed by older_lag().
+  This function will block and wait until all the pages having
+  page.oldest_modification smaller than oldest_modification - older_lag() are
+  reported to be added to flush list by other threads.
+  @param[in]  oldest_modification  Oldest LSN that does not violate the
+              order_lag() */
+  void wait_to_add(lsn_t oldest_modification);
+
+ private:
+  /** Ring buffer that keeps track of the ranges of LSNs added to
+  flush_list(s) already.*/
+  alignas(ut::INNODB_CACHE_LINE_SIZE) Link_buf<lsn_t> m_buf_added_lsns;
+
+  /** Constructor. Clients must use factory method to create an instance */
+  Buf_flush_list_added_lsns();
+
+  template <typename T, typename... Args>
+  friend T *ut::aligned_new_withkey(ut::PSI_memory_key_t key,
+                                    std::size_t alignment, Args &&...args);
+};
+
+extern Buf_flush_list_added_lsns_aligned_ptr buf_flush_list_added;
 #endif /* !UNIV_HOTBACKUP */
 
 #include "buf0flu.ic"

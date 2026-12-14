@@ -61,6 +61,13 @@ static inline trx_rsegf_t *trx_rsegf_get_new(space_id_t space,
                                              const page_size_t &page_size,
                                              mtr_t *mtr);
 
+/** Return a page number from a slot in the rseg_array page of an
+undo tablespace.
+@param[in]      space_id        undo tablespace ID
+@param[in]      rseg_id         rollback segment ID
+@return page_no Page number of the rollback segment header page */
+page_no_t trx_rseg_get_page_no(space_id_t space_id, ulint rseg_id);
+
 /** Gets the file page number of the nth undo log slot.
 @param[in]      rsegf   rollback segment header
 @param[in]      n       index of slot
@@ -157,16 +164,6 @@ the system tablespace, the temporary tablespace, or an undo tablespace.
 @param[in]      rseg_id         slot number of the rseg within this tablespace
 @return page number of the rollback segment header page created */
 page_no_t trx_rseg_create(space_id_t space_id, ulint rseg_id);
-
-/** Build a list of unique undo tablespaces found in the TRX_SYS page.
-Do not count the system tablespace. The vector will be sorted on space id.
-@param[in,out]  spaces_to_open          list of undo tablespaces found. */
-void trx_rseg_get_n_undo_tablespaces(Space_Ids *spaces_to_open);
-
-/** Upgrade the TRX_SYS page so that it no longer tracks rsegs in undo
-tablespaces other than the system tablespace.  Add these tablespaces to
-undo::spaces and put FIL_NULL in the slots in TRX_SYS.*/
-void trx_rseg_upgrade_undo_tablespaces();
 
 /** Create the file page for the rollback segment directory in an undo
 tablespace. This function is called just after an undo tablespace is

@@ -1,6 +1,7 @@
 ################################################################################
 #
-# Verify that crash-recovery-generated redo uses the configured encrypted mode.
+# Verify that a post-recovery change-buffer merge uses the configured encrypted
+# mode.
 #
 ################################################################################
 
