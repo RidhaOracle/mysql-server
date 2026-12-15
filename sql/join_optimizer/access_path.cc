@@ -132,7 +132,7 @@ AccessPath *NewStreamingAccessPath(THD *thd, AccessPath *child, JOIN *join,
   return path;
 }
 
-// Create a new sort access path.
+// Create and return a new sort access path.
 AccessPath *NewSortAccessPath(THD *thd, AccessPath *child, Filesort *filesort,
                               ORDER *order, bool count_examined_rows) {
   assert(child != nullptr);
