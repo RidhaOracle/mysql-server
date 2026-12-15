@@ -62,6 +62,11 @@
 #include "sql/window.h"
 #include "template_utils.h"
 
+// TODO: Remove this comment later!
+//
+// I have added this comment in the 8.4 branch, and updated it in the 9.7
+// branch, in order to test the integration pipeline.
+
 namespace {
 
 // Convenience functions.
