@@ -63,6 +63,11 @@
 #include "sql/window.h"
 #include "template_utils.h"
 
+// TODO: Update this comment later!
+//
+// I have added this comment in the 8.4 branch in order to test the integration
+// pipeline.
+
 /**
   Replaces field references in an ON DUPLICATE KEY UPDATE clause with references
   to corresponding fields in a temporary table. The changes will be rolled back
