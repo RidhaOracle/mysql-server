@@ -66,8 +66,10 @@ void Commit_order_manager::init_worker_context(std::size_t worker_id,
 void Commit_order_manager::register_trx(Parallel_worker_context *worker) {
   DBUG_TRACE;
 
-  DBUG_PRINT("info", ("Worker %d added to the commit order queue",
-                      (int)worker->get_transaction_ctx()->thread_id()));
+  DBUG_PRINT("info",
+             ("Worker %d added to the commit order queue in slot %llu",
+              static_cast<int>(worker->get_transaction_ctx()->thread_id()),
+              static_cast<unsigned long long>(worker->get_worker_id())));
 
   /* only transition allowed: FINISHED -> REGISTERED */
   assert(this->m_workers[worker->get_worker_id()].m_stage ==
