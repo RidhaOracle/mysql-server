@@ -59,8 +59,8 @@ void Commit_order_manager::init_worker_context(Slave_worker &worker) {
 void Commit_order_manager::register_trx(Slave_worker *worker) {
   DBUG_TRACE;
 
-  DBUG_PRINT("info", ("Worker %d added to the commit order queue",
-                      (int)worker->info_thd->thread_id()));
+  DBUG_PRINT("info", ("Worker %d added to the commit order queue in slot %lu",
+                      (int)worker->info_thd->thread_id(), worker->id));
 
   /* only transition allowed: FINISHED -> REGISTERED */
   assert(this->m_workers[worker->id].m_stage ==
