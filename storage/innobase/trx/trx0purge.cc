@@ -83,7 +83,7 @@ static std::atomic_bool srv_max_purge_lag_exceeded{false};
 /** Whether DML statements are being delayed due to purge lag. */
 static std::atomic_bool srv_dml_purge_delay_active{false};
 
-/** The global data structure coordinating a purge */
+/** The global data structure coordinating a purge of undo records */
 trx_purge_t *purge_sys = nullptr;
 
 /** Wait for a short delay between checks. */
