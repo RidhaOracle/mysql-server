@@ -168,21 +168,28 @@ cs::apply::Commit_order_queue::pop() {
 }
 
 void cs::apply::Commit_order_queue::push(value_type index) {
-  lock::Shared_spin_lock::Guard const push_sentry{
-      this->m_push_pop_lock,
-      lock::Shared_spin_lock::enum_lock_acquisition::SL_SHARED};
-  assert(this->m_workers[index].m_commit_sequence_nr == Node::NO_SEQUENCE_NR);
   sequence_type next{Node::NO_SEQUENCE_NR};
-  do {
-    next = this->m_commit_sequence_generator->fetch_add(1);
-  } while (next <= Node::SEQUENCE_NR_FROZEN);
-  this->m_workers[index].m_commit_sequence_nr->store(next);
-  this->m_workers[index].m_next_commit_sequence_nr->store(
-      get_next_sequence_nr(next));
-  this->m_commit_queue << index;
-  assert(this->m_commit_queue.get_state() !=
-         Commit_order_queue::queue_type::enum_queue_state::NO_SPACE_AVAILABLE);
-  this->m_commit_queue.clear_state();
+  {
+    lock::Shared_spin_lock::Guard const push_sentry{
+        this->m_push_pop_lock,
+        lock::Shared_spin_lock::enum_lock_acquisition::SL_SHARED};
+    assert(this->m_workers[index].m_commit_sequence_nr == Node::NO_SEQUENCE_NR);
+    do {
+      next = this->m_commit_sequence_generator->fetch_add(1);
+    } while (next <= Node::SEQUENCE_NR_FROZEN);
+    this->m_workers[index].m_commit_sequence_nr->store(next);
+    this->m_workers[index].m_next_commit_sequence_nr->store(
+        get_next_sequence_nr(next));
+    this->m_commit_queue << index;
+    assert(
+        this->m_commit_queue.get_state() !=
+        Commit_order_queue::queue_type::enum_queue_state::NO_SPACE_AVAILABLE);
+    this->m_commit_queue.clear_state();
+  }
+
+  DBUG_PRINT(
+      "rpl_commit_order_queue",
+      ("Enqueued worker slot %lu with commit sequence %llu", index, next));
 }
 
 cs::apply::Commit_order_queue::value_type
