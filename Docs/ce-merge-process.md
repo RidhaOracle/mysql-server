@@ -2,9 +2,10 @@
 
 A collaborator with Write access or higher comments `/integrate` on an
 approved PR. The collaborator who applied `OCA Verified` must also have
-Write access or higher. If verification is missing or the label was applied
-by someone without sufficient access, the bot asks an authorized maintainer
-to verify the contribution and apply the label.
+Write access or higher. If verification is missing or untrusted, the bot asks
+the contributor to confirm they have signed the
+[Oracle Contributor Agreement (OCA)](https://oca.opensource.oracle.com)
+before retrying `/integrate`.
 The PR must target `8.0`, `8.4`, `9.7`, or `trunk`. Target the oldest applicable version;
 the pipeline always continues through trunk.
 

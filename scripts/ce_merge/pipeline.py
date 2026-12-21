@@ -34,8 +34,10 @@ def source(github, policy, number, identity=None):
                           body, re.M | re.I), 'Remove obsolete merge metadata; this pipeline uses only the fixed branch chain')
     try:
         github.oca(pr)
-    except OcaVerificationBlocked as error:
-        message = f"Integration blocked. {error}"
+    except OcaVerificationBlocked:
+        message = ("⚠️ **Integration blocked — OCA verification required.**\n\n"
+                   "Please ensure you have signed the [Oracle Contributor Agreement (OCA)]"
+                   "(https://oca.opensource.oracle.com) before retrying `/integrate`.")
         if run_id := os.environ.get('GITHUB_RUN_ID'):
             message += f"\n\n[Integration run](https://github.com/{policy['repository']}/actions/runs/{run_id})"
         try:

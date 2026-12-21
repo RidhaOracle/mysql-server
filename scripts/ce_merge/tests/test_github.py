@@ -203,9 +203,12 @@ class ReviewTests(unittest.TestCase):
         pr, key, body = self.api.comment.call_args.args
         self.assertEqual(pr["number"], 12)
         self.assertEqual(key, "oca-verification")
-        self.assertIn("Missing `OCA Verified`", body)
-        self.assertIn("same arguments", body)
-        self.assertIn("https://github.com/org/ce/actions/runs/123", body)
+        self.assertEqual(body, (
+            "⚠️ **Integration blocked — OCA verification required.**\n\n"
+            "Please ensure you have signed the [Oracle Contributor Agreement (OCA)]"
+            "(https://oca.opensource.oracle.com) before retrying `/integrate`.\n\n"
+            "[Integration run](https://github.com/org/ce/actions/runs/123)"
+        ))
 
 
 class IdentityAndReportingTests(unittest.TestCase):
