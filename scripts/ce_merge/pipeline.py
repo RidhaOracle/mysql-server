@@ -45,7 +45,7 @@ def source(github, policy, number, identity=None):
         except (Blocked, ConnectionError) as report_error:
             logging.warning("Could not report the OCA blocker on the PR: %s", report_error)
         raise
-    github.reviewed(pr)
+    github.reviewed(pr, require_approval=policy.get("require_approval", True))
     return pr
 
 
@@ -86,7 +86,7 @@ def reviewed_resolution(github, policy, number):
             f'Resolution PR #{number} targets another repository')
     require(pr['state'] == 'open' and not pr['draft'],
             f'Resolution PR #{number} must be open and ready for review')
-    github.reviewed(pr)
+    github.reviewed(pr, require_approval=policy.get("require_approval", True))
     return dict(number=number, branch=pr['base']['ref'], head=sha(pr['head']['sha']),
                 identity=authorization_identity(pr))
 

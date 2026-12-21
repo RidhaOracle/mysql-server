@@ -1,5 +1,6 @@
 {
   "repository": "RidhaOracle/mysql-server",
+  "require_approval": false,
   "branches": [
     "8.0",
     "8.4",

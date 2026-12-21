@@ -1,7 +1,9 @@
 # Merge pipeline
 
-A collaborator with Write access or higher comments `/integrate` on an
-approved PR. The collaborator who applied `OCA Verified` must also have
+A collaborator with Write access or higher comments `/integrate` on a PR.
+During beta, the merge bot allows source and resolution PRs without an
+approving review. Unresolved conversations and outstanding change requests
+still block integration. The collaborator who applied `OCA Verified` must also have
 Write access or higher. If verification is missing or untrusted, the bot asks
 the contributor to confirm they have signed the
 [Oracle Contributor Agreement (OCA)](https://oca.opensource.oracle.com)
@@ -90,13 +92,13 @@ is a fast-forward and uses the original tested tip as an explicit lease.
 ## Resolve a merge conflict
 
 If the conflict is on the original PR's target, resolve it on the original PR
-and get the new head approved. For a conflict on a later branch, the bot
+and obtain any required approval. For a conflict on a later branch, the bot
 comments on the original PR with the exact merge inputs, an artifact link,
 and the retry command. Use the branch and ref from that comment.
 
 Run the commands in the comment from your local clone. Push the temporary
 resolution branch to your fork and open a PR against the named destination in
-the integration repository. Get the resolution PR's head approved.
+the integration repository. Obtain any required approval on the new head.
 Keep it open for `/integrate` to use. On the **original** PR, comment
 `/integrate #456`, where `456` is the resolution PR number. If a later
 merge also conflicts, create another resolution PR and pass both numbers,
@@ -105,13 +107,13 @@ for example `/integrate #456 #457`.
 For an intentional branch-specific change, comment
 `/integrate --prepare-forward=trunk` to get the inputs for a reviewed forward
 PR even if the automatic merge would be clean. This request prepares the
-artifact and stops before publishing. After the forward PR is approved, use
+artifact and stops before publishing. After any required reviews, use
 `/integrate #456` on the original PR, replacing `456` with that PR's number.
 
 The resolution commit must have exactly two parents in order. The first
 must be the destination tip and the second must be the proposed incoming
 commit. If either input changes, use the new inputs from the failed run to
-refresh the resolution and obtain a fresh review. The pipeline rechecks
+refresh the resolution and repeat any required reviews. The pipeline rechecks
 the resolution reviews before publishing all tested commits together.
 
 ## Carry a change forward in history only
@@ -146,7 +148,7 @@ secret. The account needs direct-push permission to the version branches and
 access to read PRs, reviews, and issue events and to publish PR comments and
 commit statuses. Configure the rulesets so only the automation account can
 update these branches and the rules allow its atomic fast-forward push. The
-workflow still verifies human approval, OCA, and CI before publishing. Test
+workflow checks review policy, OCA, and CI before publishing. Test
 jobs receive no secret. The workflow leaves ruleset configuration to repository
 administrators.
 Every supported version must contain the trusted shared `scripts/ci` commands.

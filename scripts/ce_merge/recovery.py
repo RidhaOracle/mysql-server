@@ -54,7 +54,7 @@ def details(report):
                 reasons.append('incoming candidate differs')
         found = ', '.join(f'`{parent}`' for parent in actual) or 'none'
         lines.append(f"- Resolution PR #{report['resolution']} has different parents "
-                     f"({'; '.join(reasons)}). Found {found}. Recreate it and get fresh approval.")
+                     f"({'; '.join(reasons)}). Found {found}. Recreate it and obtain any required approval.")
     if report['paths']:
         lines.extend(('', 'Conflicting paths:', ''))
         lines.extend('    ' + json.dumps(path) for path in report['paths'])
@@ -79,7 +79,7 @@ def instructions(report, repository, server, run_id, artifact_url, command):
     run_url = f'{server}/{repository}/actions/runs/{run_id}'
     retry = retry_command(command, report)
     if not report['ref']:
-        return (f'{details(report)}\n\nResolve the conflict in the original PR and get fresh '
+        return (f'{details(report)}\n\nResolve the conflict in the original PR and obtain any required '
                 f'approval. Then retry with `{retry}`.\n\n[Integration run]({run_url})')
     if not artifact_url:
         return (f'{details(report)}\n\nThe recovery bundle upload failed. Rerun '
@@ -115,8 +115,8 @@ def instructions(report, repository, server, run_id, artifact_url, command):
         f'gh pr create --repo {repository} --base {branch} --head YOUR_FORK_OWNER:{branch_name} --fill',
         '```',
         '',
-        f'After the resolution PR is approved, comment `{retry}` on the original PR, '
-        'substituting the approved PR number for `<resolution-PR>`.',
+        f'After any required reviews, comment `{retry}` on the original PR, '
+        'substituting the resolution PR number for `<resolution-PR>`.',
     ]
     return '\n'.join(lines)
 

@@ -346,6 +346,29 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.remote_git('show', '-s', '--format=%P', trunk_resolution).split(),
                          [trunk_tip, innovation_resolution])
 
+    def test_beta_accepts_unapproved_source_and_resolution_but_honors_objections(self):
+        self.resolution_pull()
+        self.policy['require_approval'] = False
+        self.api.approved = False
+        plan = self.plan(2)
+        for number in (1, 2):
+            self.api.requested_changes.add(number)
+            with self.subTest(number=number), self.assertRaisesRegex(Blocked, 'requested changes'):
+                publish(self.api, self.policy, plan, self.directory)
+            self.api.requested_changes.clear()
+        self.policy['require_approval'] = True
+        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+            publish(self.api, self.policy, plan, self.directory)
+        self.policy['require_approval'] = False
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('trunk'), plan['steps'][-1]['after'])
+
+    def test_invalid_approval_override_is_rejected(self):
+        path = self.root / 'policy.json'
+        path.write_text(json.dumps(dict(self.policy, require_approval=0)))
+        with self.assertRaisesRegex(Blocked, 'require_approval must be a boolean'):
+            load(path)
+
     def test_reviewed_resolution_is_used_in_the_tested_chain_and_atomically_published(self):
         incoming, resolved, target = self.resolution_pull()
         plan = self.plan(2)
