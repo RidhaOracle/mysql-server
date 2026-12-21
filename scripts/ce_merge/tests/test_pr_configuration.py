@@ -38,8 +38,7 @@ class PrConfigurationTests(unittest.TestCase):
                     self.assertEqual(output.read_text().strip(), "matched=true" if expected else "")
 
     def test_pr_targets_match_policy(self):
-        for name in ("assign-codeowners", "clang-format", "labeler", "mtr",
-                     "pr-build", "reset-pr-head-state"):
+        for name in ("assign-codeowners", "clang-format", "mtr", "pr-build"):
             with self.subTest(workflow=name):
                 workflow = (WORKFLOWS / (name + ".yml")).read_text()
                 branches = re.search(r"branches: \[(.+)\]", workflow).group(1)

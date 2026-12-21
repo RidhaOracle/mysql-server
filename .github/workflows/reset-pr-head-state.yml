@@ -2,39 +2,54 @@
 name: Reset PR Head State
 
 on:
-  pull_request_target:
-    branches: ['8.0', '8.4', '9.7', trunk]
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [Integration PR revision]
+    types: [requested]
 
 permissions: {}
 
-# These PR-wide labels are informational. Merge policy must rely on checks or
-# commit statuses bound to the current SHA and independently revalidate approval.
+# Serialize area label synchronization and head resets for the same PR.
 concurrency:
-  group: reset-pr-head-state-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-labels-${{ github.event.workflow_run.display_title }}
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   reset:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
       pull-requests: write
+      statuses: read
     steps:
+      - name: Check out trusted label automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/ce_merge/label_target.cjs
+            .github/ce-merge-policy.json
       - name: Remove labels inherited from an earlier PR head
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ github.token }}
           script: |
-            const pullNumber = Number(context.payload.pull_request?.number);
-            if (!Number.isSafeInteger(pullNumber) || pullNumber <= 0) {
-              throw new Error('Pull request number is invalid');
+            const pull = await require('./scripts/ce_merge/label_target.cjs')(context, github);
+            if (!pull) return;
+            const pullNumber = pull.number;
+            // A delayed reset must preserve results published for this revision.
+            const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+              ...context.repo, ref: pull.head.sha, per_page: 100,
+            });
+            const headBoundLabels = [];
+            for (const [check, prefix] of [['PR Build', 'Build'], ['MTR', 'MTR']]) {
+              const latest = statuses.find(status => status.context === check);
+              if (latest?.state !== 'success') headBoundLabels.push(prefix + ' Passed');
+              if (latest?.state !== 'failure') headBoundLabels.push(prefix + ' Failed');
             }
-            const headBoundLabels = [
-              'Build Passed',
-              'Build Failed',
-              'MTR Passed',
-              'MTR Failed',
-            ];
             for (const name of headBoundLabels) {
               try {
                 await github.rest.issues.removeLabel({
