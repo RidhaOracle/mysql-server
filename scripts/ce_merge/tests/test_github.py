@@ -251,6 +251,30 @@ class IdentityAndReportingTests(unittest.TestCase):
         self.api.comment(self.pr, "readiness", "Ready")
         self.api.repo.assert_called_once_with("/issues/comments/2", "PATCH", {"body": marker + "Ready"})
 
+    def test_new_commands_and_reruns_preserve_previous_failure_comments(self):
+        comments = [{"user": {"id": 42}, "body": "<!-- ce-merge:oca-verification -->\nOld"}]
+        self.api.pages.return_value = comments
+        for run, attempt in [("101", "1"), ("102", "1"), ("102", "2")]:
+            with patch.dict(os.environ, GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=attempt):
+                self.api.repo.reset_mock()
+                self.api.comment(self.pr, "oca-verification", "OCA required")
+                path, method, payload = self.api.repo.call_args.args
+                self.assertEqual((path, method), ("/issues/1/comments", "POST"))
+                comments.append({"id": len(comments), "user": {"id": 42}, **payload})
+                self.api.comment(self.pr, "oca-verification", "OCA required")
+                self.api.comment(self.pr, "failure", "Failed", fallback=True)
+                self.api.repo.assert_called_once()
+
+    def test_fallback_ignores_other_runs_and_non_bot_comments(self):
+        with patch.dict(os.environ, GITHUB_RUN_ID="102", GITHUB_RUN_ATTEMPT="1"):
+            self.api.pages.return_value = [
+                {"user": {"id": 42}, "body": "<!-- ce-merge:101:1:preparation -->\nOld"},
+                {"user": {"id": 99}, "body": "<!-- ce-merge:102:1:recovery -->\nSpoof"},
+            ]
+            self.api.comment(self.pr, "failure", "Failed", fallback=True)
+            self.api.repo.assert_called_once_with("/issues/1/comments", "POST", {
+                "body": "<!-- ce-merge:102:1:failure -->\nFailed"})
+
     def test_lost_comment_response_is_recovered_by_lookup(self):
         body = "<!-- ce-merge:operation:test -->\nComplete"
         self.api.repo.side_effect = ConnectionError("Lost response")

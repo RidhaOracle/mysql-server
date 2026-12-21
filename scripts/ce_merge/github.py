@@ -169,12 +169,19 @@ class GitHub:
                     "All affected versions must pass before merging. Conflicts or moved branches stop the run."
         })
 
-    def comment(self, pr, key, body):
-        marker = f"<!-- ce-merge:{key} -->"
+    def comment(self, pr, key, body, *, fallback=False):
+        # Keep each attempt's history. A repeated write within one attempt
+        # can still recover a lost response without posting a duplicate.
+        prefix = "<!-- ce-merge:"
+        if run_id := os.environ.get("GITHUB_RUN_ID"):
+            prefix += f"{int(run_id)}:{int(os.environ.get('GITHUB_RUN_ATTEMPT', '1'))}:"
+        marker = f"{prefix}{key} -->"
         text = marker + "\n" + body
         comments = self.pages(f'/issues/{pr["number"]}/comments')
-        previous = next((c for c in comments if c.get("user", {}).get("id") == self.policy["bot_user_id"]
-                         and c.get("body", "").startswith(marker + "\n")), None)
+        own = [c for c in comments if c.get("user", {}).get("id") == self.policy["bot_user_id"]]
+        if fallback and any(c.get("body", "").startswith(prefix) for c in own):
+            return
+        previous = next((c for c in own if c.get("body", "").startswith(marker + "\n")), None)
         if previous:
             if previous["body"] != text:
                 self.repo(f'/issues/comments/{previous["id"]}', "PATCH", {"body": text})

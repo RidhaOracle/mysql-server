@@ -237,7 +237,7 @@ def report_blocker(github, number, key, run_url, error):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=['prepare', 'publish'])
+    parser.add_argument('phase', choices=['prepare', 'publish', 'failure'])
     parser.add_argument('--directory', default='pipeline')
     args = parser.parse_args()
     policy = load('.github/ce-merge-policy.json')
@@ -247,6 +247,10 @@ def main():
     run_url = (f"{os.environ['GITHUB_SERVER_URL']}/{policy['repository']}"
                f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    if args.phase == 'failure':
+        github.comment({'number': int(event['issue']['number'])}, 'failure',
+                       f'Integration failed. [View the failed run]({run_url})', fallback=True)
+        return
     if args.phase == 'prepare':
         number, actor, resolutions, prepare_forward, null_merge = authorize(github, policy, event)
         requested_head = check_request(Actions(), github, number, event['comment'])
