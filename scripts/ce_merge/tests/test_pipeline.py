@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.ce_merge.git import PublicGraph
-from scripts.ce_merge.pipeline import prepare, publish
+from scripts.ce_merge.pipeline import main, prepare, publish
 from scripts.ce_merge.policy import Blocked, load
 from scripts.ce_merge.tests.fixtures import Repo, FakeGitHub, POLICY
 
@@ -452,9 +452,36 @@ class PipelineTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_acknowledgment_precedes_queue_and_prepare_rechecks_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            comment = dict(id=7, body=' /integrate ', created_at='now', updated_at='now',
+                           user=dict(id=2, login='owner'),
+                           issue_url='https://api.github.com/repos/example/ce/issues/1')
+            event.write_text(json.dumps(dict(action='created', comment=comment,
+                                            issue=dict(number=1, pull_request={'url': 'test'}))))
+            with patch.dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_REPOSITORY='example/ce',
+                            GITHUB_RUN_ID='42', GITHUB_SERVER_URL='https://github.com'), \
+                    patch('scripts.ce_merge.pipeline.load', return_value=POLICY), \
+                    patch('scripts.ce_merge.pipeline.GitHub') as client, \
+                    patch('scripts.ce_merge.pipeline.prepare') as prepare_candidates:
+                api = client.return_value
+                api.repo.return_value = comment
+                api.can_integrate.return_value = True
+                with patch('sys.argv', ['pipeline', 'acknowledge']):
+                    main()
+                api.acknowledge.assert_called_once_with(
+                    1, 7, 'https://github.com/example/ce/actions/runs/42')
+                api.can_integrate.return_value = False
+                for phase in ('prepare', 'acknowledge'):
+                    with patch('sys.argv', ['pipeline', phase]), self.assertRaisesRegex(Blocked, 'collaborator'):
+                        main()
+                api.acknowledge.assert_called_once()
+                prepare_candidates.assert_not_called()
+
     def test_workflow_waits_for_all_version_tests_before_publishing(self):
         workflows = Path(__file__).resolve().parents[3] / '.github/workflows'
-        workflow = (workflows / 'ce-merge.yml').read_text()
+        workflow = (workflows / 'ce-merge-integration.yml').read_text()
         tests, merge = workflow.split('\n  tests:\n', 1)[1].split('\n  merge:\n', 1)
         self.assertIn('version: ${{ fromJSON(needs.prepare.outputs.versions) }}', tests)
         self.assertIn('uses: ./.github/workflows/merge-version-tests.yml', tests)

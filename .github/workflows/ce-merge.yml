@@ -5,23 +5,16 @@ on:
   issue_comment:
     types: [created]
 permissions: {}
-concurrency:
-  group: ce-merge-pr-${{ github.repository }}-${{ github.event.issue.number }}
-  cancel-in-progress: false
-  queue: max
 jobs:
-  prepare:
+  acknowledge:
     if: >-
       github.event.issue.pull_request &&
       contains(github.event.comment.body, '/integrate')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     permissions:
       contents: read
-      actions: read
     outputs:
       command: ${{ steps.command.outputs.matched }}
-      versions: ${{ steps.prepare.outputs.versions }}
-      artifact: ${{ steps.candidates.outputs.artifact-id }}
     steps:
       - &automation
         name: Check out trusted automation
@@ -35,7 +28,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - id: command
         name: Check the trimmed command before using the merge token
-        shell: python
+        shell: python3 {0}
         run: |
           import json, os
           with open(os.environ["GITHUB_EVENT_PATH"]) as event:
@@ -43,78 +36,31 @@ jobs:
           if body == "/integrate" or body.startswith("/integrate "):
               with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                   print("matched=true", file=output)
-      - id: prepare
+      - name: Acknowledge the authorized request
         if: steps.command.outputs.matched == 'true'
-        name: Prepare every affected version
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
-        run: python3 -m scripts.ce_merge.pipeline prepare
-      - id: candidates
-        if: steps.prepare.outputs.versions != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: merge-candidates
-          path: pipeline/
-          retention-days: 1
-      - id: conflict
-        name: Upload the proposed commit for conflict resolution
-        if: failure() && steps.prepare.outcome == 'failure' && hashFiles('pipeline/conflict.bundle') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: merge-conflict
-          path: pipeline/conflict.bundle
-          retention-days: 7
-          overwrite: true
-      - name: Post merge recovery on the original PR
-        if: failure() && steps.prepare.outcome == 'failure' && hashFiles('pipeline/recovery.json') != ''
         env:
           CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
-          CE_CONFLICT_ARTIFACT_URL: ${{ steps.conflict.outputs.artifact-url }}
-        run: python3 -m scripts.ce_merge.recovery
-  tests:
-    needs: prepare
-    if: needs.prepare.outputs.versions != ''
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ${{ fromJSON(needs.prepare.outputs.versions) }}
-    uses: ./.github/workflows/merge-version-tests.yml
-    with:
-      artifact: ${{ needs.prepare.outputs.artifact }}
-      branch: ${{ matrix.version.branch }}
-      candidate: ${{ matrix.version.after }}
-      base: ${{ matrix.version.base_sha }}
-      tree: ${{ matrix.version.tree }}
-      suites: ${{ toJSON(matrix.version.suites) }}
-  merge:
-    needs: [prepare, tests]
+        run: python3 -m scripts.ce_merge.pipeline acknowledge
+
+  integrate:
+    needs: acknowledge
+    if: needs.acknowledge.outputs.command == 'true'
+    # Hold the PR slot across preparation, version tests and publication.
     concurrency:
-      group: ce-merge-publish-${{ github.repository }}
+      group: ce-merge-pr-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
       queue: max
-    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
-    steps:
-      - *automation
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          artifact-ids: ${{ needs.prepare.outputs.artifact }}
-          merge-multiple: true
-          path: pipeline
-      - name: Publish the tested versions atomically
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
-        run: python3 -m scripts.ce_merge.pipeline publish
+    uses: ./.github/workflows/ce-merge-integration.yml
+    secrets:
+      CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
+
   report-failure:
-    needs: [prepare, tests, merge]
-    if: failure() && !cancelled() && needs.prepare.outputs.command == 'true'
-    runs-on: ubuntu-24.04
+    needs: [acknowledge, integrate]
+    if: failure() && !cancelled() && needs.acknowledge.outputs.command == 'true'
+    runs-on: ubuntu-slim
     permissions:
       contents: read
     steps:
