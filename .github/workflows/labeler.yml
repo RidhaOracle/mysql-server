@@ -2,19 +2,45 @@
 name: Auto Label
 
 on:
-  pull_request_target:
-    branches: ['8.0', '8.4', '9.7', trunk]
+  workflow_run:
+    workflows: [Integration PR revision]
+    types: [requested]
 
-permissions: { contents: read, pull-requests: write, issues: write }
+permissions: {}
+
+# Serialize area label synchronization and head resets for the same PR.
+concurrency:
+  group: pr-labels-${{ github.event.workflow_run.display_title }}
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   label:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     steps:
-      - name: Ensure labels have colors
+      - name: Check out trusted label automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/ce_merge/label_target.cjs
+            .github/ce-merge-policy.json
+            .github/labeler.yml
+      - name: Validate PR and ensure labels have colors
+        id: target
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
+            const pull = await require('./scripts/ce_merge/label_target.cjs')(context, github);
+            if (!pull) return;
+            core.setOutput('number', pull.number);
             const labels = [
               { name: 'InnoDB', color: '1D76DB', description: 'Changes touching InnoDB storage engine code' },
               { name: 'Optimizer', color: '5319E7', description: 'Changes touching optimizer code' },
@@ -48,4 +74,7 @@ jobs:
             }
 
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
-        with: { sync-labels: true }
+        if: steps.target.outputs.number != ''
+        with:
+          pr-number: ${{ steps.target.outputs.number }}
+          sync-labels: true

@@ -32,6 +32,10 @@ def load(path):
     policy = json.loads(Path(path).read_text())
     require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", policy["repository"]),
             "Invalid repository name")
+    # TODO(release): Remove the beta "require_approval": false override from
+    # .github/ce-merge-policy.json to restore mandatory approval on all PRs.
+    require(isinstance(policy.get("require_approval", True), bool),
+            "require_approval must be a boolean")
     branches = policy["branches"]
     require(branches and len(set(branches)) == len(branches), "Invalid branch chain")
     for branch in branches:

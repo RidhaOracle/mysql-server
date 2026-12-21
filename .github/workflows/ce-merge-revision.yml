@@ -1,0 +1,14 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+name: Integration PR revision
+run-name: PR ${{ github.event.number }} revision
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+permissions: {}
+jobs:
+  record:
+    # GitHub records the source repository, branch, SHA and creation time
+    # on the workflow run itself. No checkout or artifact is needed.
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "Revision recorded"

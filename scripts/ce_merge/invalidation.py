@@ -22,23 +22,48 @@ class Actions(GitHub):
         return runs
 
 
+def matches_source(run, head):
+    return ((run.get("head_repository") or {}).get("id") == head["repo"]["id"]
+            and run["head_branch"] == head["ref"])
+
+
 def check_request(api, github, number, comment):
-    # issue_comment carries no head SHA. Use the original comment time even
-    # on reruns. Treat ties conservatively because timestamps have second precision.
+    # GitHub supplies the revision metadata, even if the cancellation job fails.
+    # Do not trust a PR-controlled run title, artifact or commit timestamp.
+    head = github.pull(number)["head"]
+    current = sha(head["sha"])
     since = comment["created_at"]
-    updates = api.runs("ce-merge-invalidate", f"event=pull_request_target&created=%3E%3D{since}")
-    for update in updates:
-        if update["display_title"].startswith(f"PR {number} updated to "):
-            message = ("Integration cancelled because the PR changed after the request. "
-                       "Review the latest commit and post a fresh `/integrate` command.")
-            github.comment({"number": number}, f"expired-{int(comment['id'])}", message)
-            raise Blocked(message)
+    updates = api.runs("ce-merge-revision", f"event=pull_request&created=%3E%3D{since}")
+    if any(matches_source(run, head) for run in updates):
+        message = ("Integration cancelled because the PR changed after the request. "
+                   "Review the latest commit and post a fresh `/integrate` command.")
+        github.comment({"number": number}, f"expired-{int(comment['id'])}", message)
+        raise Blocked(message)
+    revisions = api.runs("ce-merge-revision", f"event=pull_request&head_sha={current}")
+    if not any(matches_source(run, head) and run["created_at"] < since
+               and run["head_sha"] == current for run in revisions):
+        message = ("Integration blocked. No revision record for the current commit predates this request. "
+                   "Wait for Integration PR revision or reopen the PR to create a record, "
+                   "then post a fresh `/integrate` command.")
+        github.comment({"number": number}, f"expired-{int(comment['id'])}", message)
+        raise Blocked(message)
+    return current
 
 
-def invalidate(api, event, run_id):
-    number = int(event["number"])
-    before, after = sha(event["before"]), sha(event["after"])
-    cutoff = api.repo(f"/actions/runs/{run_id}")["created_at"]
+def invalidate(api, run):
+    require(run["event"] == "pull_request" and
+            run["path"] == ".github/workflows/ce-merge-revision.yml",
+            "Unexpected source workflow")
+    # The title is only a lookup hint. Verify the source independently,
+    # including for forks where workflow_run.pull_requests can be empty.
+    match = re.fullmatch(r"PR ([1-9][0-9]*) revision", run["display_title"])
+    require(match, "Unexpected revision title")
+    number = int(match[1])
+    pr = api.repo(f"/pulls/{number}")
+    if pr["state"] != "open" or not matches_source(run, pr["head"]):
+        return
+    after = sha(run["head_sha"])
+    cutoff = run["created_at"]
     seen = set()
     for status in ("requested", "waiting", "pending", "queued", "in_progress"):
         for run in api.runs("ce-merge", f"event=issue_comment&status={status}"):
@@ -64,8 +89,8 @@ def invalidate(api, event, run_id):
                 if api.repo(path)["status"] == "completed":
                     continue
                 raise
-            body = (f'[Integration cancelled]({run["html_url"]}). A push changed PR #{number} '
-                    f'from `{before[:12]}` to `{after[:12]}`.\n\n'
+            body = (f'[Integration cancelled]({run["html_url"]}). PR #{number} was updated '
+                    f'to `{after[:12]}`.\n\n'
                     'Review the latest changes and post a fresh `/integrate` command '
                     'with the same options and any refreshed resolution PRs.')
             api.repo(f"/issues/{number}/comments", "POST", {"body": body})
@@ -73,5 +98,5 @@ def invalidate(api, event, run_id):
 
 if __name__ == "__main__":
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    require(event["action"] == "synchronize", "Expected a PR update")
-    invalidate(Actions(), event, int(os.environ["GITHUB_RUN_ID"]))
+    require(event["action"] == "requested", "Expected a workflow request")
+    invalidate(Actions(), event["workflow_run"])

@@ -34,8 +34,10 @@ def source(github, policy, number, identity=None):
                           body, re.M | re.I), 'Remove obsolete merge metadata; this pipeline uses only the fixed branch chain')
     try:
         github.oca(pr)
-    except OcaVerificationBlocked as error:
-        message = f"Integration blocked. {error}"
+    except OcaVerificationBlocked:
+        message = ("⚠️ **Integration blocked — OCA verification required.**\n\n"
+                   "Please ensure you have signed the [Oracle Contributor Agreement (OCA)]"
+                   "(https://oca.opensource.oracle.com) before retrying `/integrate`.")
         if run_id := os.environ.get('GITHUB_RUN_ID'):
             message += f"\n\n[Integration run](https://github.com/{policy['repository']}/actions/runs/{run_id})"
         try:
@@ -43,7 +45,7 @@ def source(github, policy, number, identity=None):
         except (Blocked, ConnectionError) as report_error:
             logging.warning("Could not report the OCA blocker on the PR: %s", report_error)
         raise
-    github.reviewed(pr)
+    github.reviewed(pr, require_approval=policy.get("require_approval", True))
     return pr
 
 
@@ -84,7 +86,7 @@ def reviewed_resolution(github, policy, number):
             f'Resolution PR #{number} targets another repository')
     require(pr['state'] == 'open' and not pr['draft'],
             f'Resolution PR #{number} must be open and ready for review')
-    github.reviewed(pr)
+    github.reviewed(pr, require_approval=policy.get("require_approval", True))
     return dict(number=number, branch=pr['base']['ref'], head=sha(pr['head']['sha']),
                 identity=authorization_identity(pr))
 
@@ -122,8 +124,10 @@ def build_candidates(graph, github, number, head, steps, resolutions, directory,
 
 
 def prepare(github, policy, number, directory, actor, resolution_numbers=(), *,
-            prepare_forward=None, null_merge=()):
+            prepare_forward=None, null_merge=(), requested_head=None):
     pr = source(github, policy, number)
+    require(requested_head is None or pr['head']['sha'] == requested_head,
+            'PR changed during authorization. Post a fresh /integrate.')
     chain = policy['branches']
     affected = chain[chain.index(pr['base']['ref']):]
     resolutions = {}
@@ -233,7 +237,7 @@ def report_blocker(github, number, key, run_url, error):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=['prepare', 'publish'])
+    parser.add_argument('phase', choices=['prepare', 'publish', 'failure'])
     parser.add_argument('--directory', default='pipeline')
     args = parser.parse_args()
     policy = load('.github/ce-merge-policy.json')
@@ -243,14 +247,19 @@ def main():
     run_url = (f"{os.environ['GITHUB_SERVER_URL']}/{policy['repository']}"
                f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    if args.phase == 'failure':
+        github.comment({'number': int(event['issue']['number'])}, 'failure',
+                       f'Integration failed. [View the failed run]({run_url})', fallback=True)
+        return
     if args.phase == 'prepare':
         number, actor, resolutions, prepare_forward, null_merge = authorize(github, policy, event)
-        check_request(Actions(), github, number, event['comment'])
+        requested_head = check_request(Actions(), github, number, event['comment'])
         github.announce_start(number, int(event['comment']['id']), run_url)
         directory.mkdir(parents=True, exist_ok=True)
         try:
             steps = prepare(github, policy, number, directory, actor, resolutions,
-                            prepare_forward=prepare_forward, null_merge=null_merge)
+                            prepare_forward=prepare_forward, null_merge=null_merge,
+                            requested_head=requested_head)
         except Blocked as error:
             if not (directory / 'recovery.json').is_file():
                 report_blocker(github, number, 'preparation', run_url, error)

@@ -19,6 +19,7 @@ jobs:
       contents: read
       actions: read
     outputs:
+      command: ${{ steps.command.outputs.matched }}
       versions: ${{ steps.prepare.outputs.versions }}
       artifact: ${{ steps.candidates.outputs.artifact-id }}
     steps:
@@ -110,3 +111,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
         run: python3 -m scripts.ce_merge.pipeline publish
+  report-failure:
+    needs: [prepare, tests, merge]
+    if: failure() && !cancelled() && needs.prepare.outputs.command == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - *automation
+      - name: Report failures without a detailed PR comment
+        env:
+          CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
+        run: python3 -m scripts.ce_merge.pipeline failure

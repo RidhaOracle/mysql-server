@@ -52,6 +52,11 @@ class PipelineTests(unittest.TestCase):
         prepare(self.api, self.policy, 1, self.directory, 'owner', resolutions)
         return json.loads((self.directory / 'plan.json').read_text())
 
+    def test_push_between_command_check_and_preparation(self):
+        with self.assertRaisesRegex(Blocked, 'fresh /integrate'):
+            prepare(self.api, self.policy, 1, self.directory, 'owner', requested_head='a' * 40)
+        self.assertFalse((self.directory / 'plan.json').exists())
+
     def test_prepare_changes_no_remote_branches_and_exports_testable_bundle(self):
         plan = self.plan()
         self.assertEqual(self.api.branch('lts'), self.repo.base)
@@ -340,6 +345,29 @@ class PipelineTests(unittest.TestCase):
                          [innovation_tip, lts_candidate])
         self.assertEqual(self.remote_git('show', '-s', '--format=%P', trunk_resolution).split(),
                          [trunk_tip, innovation_resolution])
+
+    def test_beta_accepts_unapproved_source_and_resolution_but_honors_objections(self):
+        self.resolution_pull()
+        self.policy['require_approval'] = False
+        self.api.approved = False
+        plan = self.plan(2)
+        for number in (1, 2):
+            self.api.requested_changes.add(number)
+            with self.subTest(number=number), self.assertRaisesRegex(Blocked, 'requested changes'):
+                publish(self.api, self.policy, plan, self.directory)
+            self.api.requested_changes.clear()
+        self.policy['require_approval'] = True
+        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+            publish(self.api, self.policy, plan, self.directory)
+        self.policy['require_approval'] = False
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('trunk'), plan['steps'][-1]['after'])
+
+    def test_invalid_approval_override_is_rejected(self):
+        path = self.root / 'policy.json'
+        path.write_text(json.dumps(dict(self.policy, require_approval=0)))
+        with self.assertRaisesRegex(Blocked, 'require_approval must be a boolean'):
+            load(path)
 
     def test_reviewed_resolution_is_used_in_the_tested_chain_and_atomically_published(self):
         incoming, resolved, target = self.resolution_pull()

@@ -1,10 +1,13 @@
 # Merge pipeline
 
-A collaborator with Write access or higher comments `/integrate` on an
-approved PR. The collaborator who applied `OCA Verified` must also have
-Write access or higher. If verification is missing or the label was applied
-by someone without sufficient access, the bot asks an authorized maintainer
-to verify the contribution and apply the label.
+A collaborator with Write access or higher comments `/integrate` on a PR.
+During beta, the merge bot allows source and resolution PRs without an
+approving review. Unresolved conversations and outstanding change requests
+still block integration. The collaborator who applied `OCA Verified` must also have
+Write access or higher. If verification is missing or untrusted, the bot asks
+the contributor to confirm they have signed the
+[Oracle Contributor Agreement (OCA)](https://oca.opensource.oracle.com)
+before retrying `/integrate`.
 The PR must target `8.0`, `8.4`, `9.7`, or `trunk`. Target the oldest applicable version;
 the pipeline always continues through trunk.
 
@@ -53,12 +56,28 @@ with `git merge-base --is-ancestor <older> <newer>` before integrating an
 ## No persistent coordinator
 
 Different PRs can prepare and test in parallel. Requests on the same PR
-queue behind the active run. Only one run publishes at a time across the
-repository. If another merge advances a target branch after preparation,
-the stale run stops before pushing. Comment `/integrate` again with any
-required resolution PRs to test against the new branch tips. When GitHub
-records a source PR update, the invalidation workflow cancels stale runs.
-Preparation and publication also reject a request superseded by a newer push.
+queue behind the active run.
+
+Opening, reopening or pushing to a PR creates an **Integration PR revision**
+run. This workflow has no token permissions and checks out no code. GitHub
+records the source repository, branch, commit and time. The cancellation
+workflow runs trusted code from the default branch on `workflow_run`.
+It verifies the source against the live PR before cancelling older requests.
+It does not need `pull_request_target` or a repository policy exception.
+
+After a push, review the latest commit and post a fresh `/integrate` with
+any resolution PRs. The bot checks the original comment time against
+revision records before preparation and publication, even on a rerun.
+A record for the current head must predate the command. If both were
+recorded in the same second, repeat the command. For an existing PR
+without a record, push or reopen it once the revision workflow is available
+on its target branch. Resolve any merge conflicts first so GitHub can run
+the PR workflow.
+
+Cancellation waits for any active publication to finish. It cannot undo
+a push that already started. Only one run publishes at a time. If a target
+branch moves, repeat the command to prepare fresh candidates against the
+updated branch tips.
 
 Each run reads the original PR and any resolution PRs named in the maintainer
 comment. The temporary candidate
@@ -73,13 +92,13 @@ is a fast-forward and uses the original tested tip as an explicit lease.
 ## Resolve a merge conflict
 
 If the conflict is on the original PR's target, resolve it on the original PR
-and get the new head approved. For a conflict on a later branch, the bot
+and obtain any required approval. For a conflict on a later branch, the bot
 comments on the original PR with the exact merge inputs, an artifact link,
 and the retry command. Use the branch and ref from that comment.
 
 Run the commands in the comment from your local clone. Push the temporary
 resolution branch to your fork and open a PR against the named destination in
-the integration repository. Get the resolution PR's head approved.
+the integration repository. Obtain any required approval on the new head.
 Keep it open for `/integrate` to use. On the **original** PR, comment
 `/integrate #456`, where `456` is the resolution PR number. If a later
 merge also conflicts, create another resolution PR and pass both numbers,
@@ -88,13 +107,13 @@ for example `/integrate #456 #457`.
 For an intentional branch-specific change, comment
 `/integrate --prepare-forward=trunk` to get the inputs for a reviewed forward
 PR even if the automatic merge would be clean. This request prepares the
-artifact and stops before publishing. After the forward PR is approved, use
+artifact and stops before publishing. After any required reviews, use
 `/integrate #456` on the original PR, replacing `456` with that PR's number.
 
 The resolution commit must have exactly two parents in order. The first
 must be the destination tip and the second must be the proposed incoming
 commit. If either input changes, use the new inputs from the failed run to
-refresh the resolution and obtain a fresh review. The pipeline rechecks
+refresh the resolution and repeat any required reviews. The pipeline rechecks
 the resolution reviews before publishing all tested commits together.
 
 ## Carry a change forward in history only
@@ -129,7 +148,7 @@ secret. The account needs direct-push permission to the version branches and
 access to read PRs, reviews, and issue events and to publish PR comments and
 commit statuses. Configure the rulesets so only the automation account can
 update these branches and the rules allow its atomic fast-forward push. The
-workflow still verifies human approval, OCA, and CI before publishing. Test
+workflow checks review policy, OCA, and CI before publishing. Test
 jobs receive no secret. The workflow leaves ruleset configuration to repository
 administrators.
 Every supported version must contain the trusted shared `scripts/ci` commands.
