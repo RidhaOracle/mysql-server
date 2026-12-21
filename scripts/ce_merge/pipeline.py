@@ -105,8 +105,10 @@ def build_candidates(graph, github, number, head, steps, resolutions, directory)
         previous = candidate
 
 
-def prepare(github, policy, number, directory, actor, resolution_numbers=()):
+def prepare(github, policy, number, directory, actor, resolution_numbers=(), *, requested_head=None):
     pr = source(github, policy, number)
+    require(requested_head is None or pr['head']['sha'] == requested_head,
+            'PR changed during authorization. Post a fresh /integrate.')
     chain = policy['branches']
     affected = chain[chain.index(pr['base']['ref']):]
     resolutions = {}
@@ -186,12 +188,13 @@ def main():
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     if args.phase == 'prepare':
         number, actor, resolutions = authorize(github, policy, event)
-        check_request(Actions(), github, number, event['comment'])
+        requested_head = check_request(Actions(), github, number, event['comment'])
         run_url = (f"{os.environ['GITHUB_SERVER_URL']}/{policy['repository']}"
                    f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
         github.announce_start(number, int(event['comment']['id']), run_url)
         directory.mkdir(parents=True, exist_ok=True)
-        steps = prepare(github, policy, number, directory, actor, resolutions)
+        steps = prepare(github, policy, number, directory, actor, resolutions,
+                        requested_head=requested_head)
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             output.write('versions=' + json.dumps(steps) + '\n')
     else:

@@ -52,6 +52,11 @@ class PipelineTests(unittest.TestCase):
         prepare(self.api, self.policy, 1, self.directory, 'owner', resolutions)
         return json.loads((self.directory / 'plan.json').read_text())
 
+    def test_push_between_command_check_and_preparation(self):
+        with self.assertRaisesRegex(Blocked, 'fresh /integrate'):
+            prepare(self.api, self.policy, 1, self.directory, 'owner', requested_head='a' * 40)
+        self.assertFalse((self.directory / 'plan.json').exists())
+
     def test_prepare_changes_no_remote_branches_and_exports_testable_bundle(self):
         plan = self.plan()
         self.assertEqual(self.api.branch('lts'), self.repo.base)

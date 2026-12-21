@@ -52,12 +52,21 @@ Different PRs can run in parallel. Requests on the same PR queue behind
 the active run. Once authorized, the bot reacts with 🚀 to the command
 and posts a new PR comment linking to the Actions run.
 
-A push to the source PR invalidates older commands. The bot requests
-cancellation of queued and running integrations and comments with the
-changed commits. Review the new head and post a fresh `/integrate`, including
-any resolution PRs. Rerunning the old workflow retains the original comment
-time. The bot checks for PR update runs before preparation and publication.
-If GitHub records both in the same second, post the command again.
+Opening, reopening or pushing to a PR creates an **Integration PR revision**
+run. This workflow has no token permissions and checks out no code. GitHub
+records the source repository, branch, commit and time. The cancellation
+workflow runs trusted code from the default branch on `workflow_run`.
+It verifies the source against the live PR before cancelling older requests.
+It does not need `pull_request_target` or a repository policy exception.
+
+After a push, review the latest commit and post a fresh `/integrate` with
+any resolution PRs. The bot checks the original comment time against
+revision records before preparation and publication, even on a rerun.
+A record for the current head must predate the command. If both were
+recorded in the same second, repeat the command. For an existing PR
+without a record, push or reopen it once the revision workflow is available
+on its target branch. Resolve any merge conflicts first so GitHub can run
+the PR workflow.
 
 Cancellation waits for any active publication to finish. It cannot undo
 a push that already started. Only one run publishes at a time. If a target
