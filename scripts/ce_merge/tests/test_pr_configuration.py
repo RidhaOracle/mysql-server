@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Oracle and/or its affiliates.
 """Check the PR branch filters and execute the MTR selection step offline."""
+import json
 import os
+import sys
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +19,24 @@ POLICY = load(ROOT / ".github/ce-merge-policy.json")
 
 
 class PrConfigurationTests(unittest.TestCase):
+    def test_integration_comment_filter(self):
+        workflow = (WORKFLOWS / "ce-merge.yml").read_text()
+        self.assertIn("contains(github.event.comment.body, '/integrate')", workflow)
+        step = workflow.split("- id: command", 1)[1].split("- id: prepare", 1)[0]
+        script = textwrap.dedent(step.split("run: |", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / "event"
+            output = Path(directory) / "output"
+            env = dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output))
+            for body, expected in [("/integrate ", True), ("  /integrate", True),
+                                   ("  /integrate #23 #24  ", True),
+                                   ("try /integrate", False), ("/integrated", False)]:
+                with self.subTest(body=body):
+                    event.write_text(json.dumps({"comment": {"body": body}}))
+                    output.write_text("")
+                    subprocess.run([sys.executable, "-c", script], env=env, check=True)
+                    self.assertEqual(output.read_text().strip(), "matched=true" if expected else "")
+
     def test_pr_targets_match_policy(self):
         for name in ("assign-codeowners", "clang-format", "labeler", "mtr",
                      "pr-build", "reset-pr-head-state"):

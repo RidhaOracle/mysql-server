@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 
+from .invalidation import Actions, check_request
 from .git import MergeConflict, PublicGraph
 from .github import GitHub, authorization_identity
 from .policy import Blocked, require, load, sha
@@ -182,19 +183,21 @@ def main():
     github = GitHub(policy)
     github.verify_identity()
     directory = Path(args.directory)
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     if args.phase == 'prepare':
-        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         number, actor, resolutions = authorize(github, policy, event)
-        github.comment(github.pull(number), 'pipeline',
-                       'Integration pipeline: ' + os.environ['GITHUB_SERVER_URL'] + '/'
-                       + policy['repository'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID']
-                       + '\nDemo only: version CI is skipped. Review, conflicts, and moved-branch checks still apply.')
+        check_request(Actions(), github, number, event['comment'])
+        run_url = (f"{os.environ['GITHUB_SERVER_URL']}/{policy['repository']}"
+                   f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+        github.announce_start(number, int(event['comment']['id']), run_url)
         directory.mkdir(parents=True, exist_ok=True)
         steps = prepare(github, policy, number, directory, actor, resolutions)
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             output.write('versions=' + json.dumps(steps) + '\n')
     else:
-        publish(github, policy, json.loads((directory / 'plan.json').read_text()), directory)
+        plan = json.loads((directory / 'plan.json').read_text())
+        check_request(Actions(), github, plan['pr'], event['comment'])
+        publish(github, policy, plan, directory)
 
 
 if __name__ == '__main__':
