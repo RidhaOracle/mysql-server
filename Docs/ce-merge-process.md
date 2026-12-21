@@ -52,8 +52,17 @@ Different PRs can run in parallel. Requests on the same PR queue behind
 the active run. Once authorized, the bot reacts with 🚀 to the command
 and posts a new PR comment linking to the Actions run.
 
-Only one run publishes at a time. If a target branch moves, repeat the
-command to prepare fresh candidates against the updated branch tips.
+A push to the source PR invalidates older commands. The bot requests
+cancellation of queued and running integrations and comments with the
+changed commits. Review the new head and post a fresh `/integrate`, including
+any resolution PRs. Rerunning the old workflow retains the original comment
+time. The bot checks for PR update runs before preparation and publication.
+If GitHub records both in the same second, post the command again.
+
+Cancellation waits for any active publication to finish. It cannot undo
+a push that already started. Only one run publishes at a time. If a target
+branch moves, repeat the command to prepare fresh candidates against the
+updated branch tips.
 
 Each run reads the original PR and any resolution PRs named in the maintainer
 comment. The temporary candidate

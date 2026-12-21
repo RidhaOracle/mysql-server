@@ -1,5 +1,6 @@
 # Copyright (c) 2026, Oracle and/or its affiliates.
 name: Merge Bot
+run-name: PR ${{ github.event.issue.number }} comment ${{ github.event.comment.id }}
 on:
   issue_comment:
     types: [created]
@@ -16,6 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     outputs:
       versions: ${{ steps.prepare.outputs.versions }}
       artifact: ${{ steps.candidates.outputs.artifact-id }}
@@ -44,6 +46,7 @@ jobs:
         if: steps.command.outputs.matched == 'true'
         name: Prepare every affected version
         env:
+          GH_TOKEN: ${{ github.token }}
           CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
         run: python3 -m scripts.ce_merge.pipeline prepare
       - id: candidates
@@ -87,6 +90,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     steps:
       - *automation
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -96,5 +100,6 @@ jobs:
           path: pipeline
       - name: Publish the demo candidates atomically
         env:
+          GH_TOKEN: ${{ github.token }}
           CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
         run: python3 -m scripts.ce_merge.pipeline publish
