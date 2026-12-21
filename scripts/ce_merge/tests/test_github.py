@@ -4,7 +4,8 @@ import copy
 import os
 import unittest
 from unittest.mock import MagicMock, patch
-from scripts.ce_merge.github import GitHub
+from scripts.ce_merge.github import GitHub, OcaVerificationBlocked
+from scripts.ce_merge.pipeline import source
 from scripts.ce_merge.policy import Blocked
 
 
@@ -178,12 +179,33 @@ class ReviewTests(unittest.TestCase):
         self.role = "write"
         self.api.oca(self.pr)
         self.role = "read"
-        with self.assertRaises(Blocked):
+        with self.assertRaisesRegex(OcaVerificationBlocked, r"Untrusted `OCA Verified`.*remove and reapply.*`/integrate`"):
             self.api.oca(self.pr)
         self.role = "write"
         self.events.append(dict(self.events[0], event="unlabeled"))
-        with self.assertRaises(Blocked):
+        with self.assertRaisesRegex(OcaVerificationBlocked, "Untrusted `OCA Verified`"):
             self.api.oca(self.pr)
+
+    def test_legacy_oca_label_does_not_count(self):
+        self.pr["labels"] = [{"name": "oca:verified"}]
+        with self.assertRaisesRegex(OcaVerificationBlocked, r"Missing `OCA Verified`.*apply the label.*`/integrate`"):
+            self.api.oca(self.pr)
+
+    def test_oca_blocker_posts_recovery_on_the_original_pr(self):
+        self.pr.update(state="open", draft=False, labels=[])
+        self.pr["base"].update(ref="trunk", repo={"full_name": "org/ce"})
+        self.api.pull = MagicMock(return_value=self.pr)
+        self.api.comment = MagicMock()
+        policy = {**self.api.policy, "branches": ["trunk"]}
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "123"}):
+            with self.assertRaises(OcaVerificationBlocked):
+                source(self.api, policy, 12)
+        pr, key, body = self.api.comment.call_args.args
+        self.assertEqual(pr["number"], 12)
+        self.assertEqual(key, "oca-verification")
+        self.assertIn("Missing `OCA Verified`", body)
+        self.assertIn("same arguments", body)
+        self.assertIn("https://github.com/org/ce/actions/runs/123", body)
 
 
 class IdentityAndReportingTests(unittest.TestCase):
