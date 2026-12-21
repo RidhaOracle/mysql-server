@@ -121,6 +121,62 @@ class PipelineTests(unittest.TestCase):
         publish(self.api, self.policy, plan, self.directory)
         self.assertEqual(self.remote_git('branch', '--list', '8.0'), '')
 
+    def test_null_merge_of_two_later_versions_preserves_trees_and_incoming_history(self):
+        self.use_deployment_policy('8.4')
+        self.remote_git('update-ref', 'refs/heads/8.4', self.repo.base)
+        self.repo.git('checkout', '-b', 'newer', self.repo.base)
+        innovation = self.repo.commit('fix.cc', 'int innovation;\n')
+        trunk = self.repo.commit('fix.cc', 'int trunk;\n')
+        self.repo.git('push', str(self.remote), f'{innovation}:refs/heads/9.7', f'{trunk}:trunk')
+        prepare(self.api, self.policy, 1, self.directory, 'owner', null_merge=('9.7', 'trunk'))
+        plan = json.loads((self.directory / 'plan.json').read_text())
+        self.assertEqual(plan['null_merge'], ['9.7', 'trunk'])
+        self.assertEqual(self.api.branch('trunk'), trunk)
+
+        publish(self.api, self.policy, plan, self.directory)
+
+        previous = self.head
+        for step, original, contents in zip(plan['steps'], (self.repo.base, innovation, trunk),
+                                            ('int fix;', 'int innovation;', 'int trunk;')):
+            branch = step['branch']
+            actual = self.api.branch(branch)
+            self.assertEqual(actual, step['after'])
+            self.assertEqual(self.remote_git('show', '-s', '--format=%P', actual).split(),
+                             [original, previous])
+            self.assertEqual(self.remote_git('show', f'{branch}:fix.cc'), contents)
+            if branch != '8.4':
+                self.assertEqual(self.remote_git('rev-parse', actual + '^{tree}'),
+                                 self.remote_git('rev-parse', original + '^{tree}'))
+            previous = actual
+
+    def test_null_merge_only_accepts_distinct_later_branches_and_one_intent(self):
+        for targets in (('lts',), ('other',), ('trunk', 'trunk')):
+            with self.subTest(targets=targets), self.assertRaisesRegex(Blocked, 'distinct later'):
+                prepare(self.api, self.policy, 1, self.directory, 'owner', null_merge=targets)
+        with self.assertRaisesRegex(Blocked, 'cannot target'):
+            prepare(self.api, self.policy, 1, self.directory, 'owner', prepare_forward='trunk',
+                    null_merge=('trunk',))
+        self.resolution_pull()
+        with self.assertRaisesRegex(Blocked, 'cannot target'):
+            prepare(self.api, self.policy, 1, self.directory, 'owner', [2], null_merge=('innovation',))
+
+    def test_null_merge_does_not_drop_reviewed_forward_resolution_on_another_branch(self):
+        incoming, resolved, destination = self.resolution_pull()
+        prepare(self.api, self.policy, 1, self.directory, 'owner', [2], null_merge=('trunk',))
+        plan = json.loads((self.directory / 'plan.json').read_text())
+        self.assertEqual([s['after'] for s in plan['steps'][:2]], [incoming, resolved])
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.remote_git('show', '-s', '--format=%P', 'trunk').split(), [destination, resolved])
+        self.assertEqual(self.remote_git('rev-parse', 'trunk^{tree}'),
+                         self.remote_git('rev-parse', destination + '^{tree}'))
+
+    def test_publication_rejects_changed_tree_for_null_merge(self):
+        plan = self.plan()
+        plan['null_merge'] = ['trunk']
+        with self.assertRaisesRegex(Blocked, 'Null merge changed the destination tree'):
+            publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('lts'), self.repo.base)
+
     def test_80_requires_forward_merged_baseline(self):
         self.use_deployment_policy('8.0')
         for branch in ('8.4', '9.7'):
@@ -133,11 +189,15 @@ class PipelineTests(unittest.TestCase):
         plan = self.plan()
         moved = self.repo.commit('other.cc', 'int other;\n')
         self.repo.git('push', str(self.remote), moved + ':trunk')
-        with self.assertRaisesRegex(Blocked, 'target moved'):
+        with self.assertRaisesRegex(Blocked, 'target moved') as error:
             publish(self.api, self.policy, plan, self.directory)
+        self.assertIn(f'`trunk` moved from `{self.repo.base[:12]}` to `{moved[:12]}`',
+                      str(error.exception))
         self.assertEqual(self.api.branch('lts'), self.repo.base)
+        self.assertEqual(self.api.branch('innovation'), self.repo.base)
+        self.assertEqual(self.api.branch('trunk'), moved)
 
-    def test_changed_source_or_review_objection_stops_publication(self):
+    def test_changed_source_or_revoked_approval_stops_publication(self):
         plan = self.plan()
         for change in ('body', 'head', 'review', 'oca', 'maintainer'):
             self.api = FakeGitHub(self)
@@ -146,7 +206,7 @@ class PipelineTests(unittest.TestCase):
             elif change == 'head':
                 self.api.pulls[1]['head']['sha'] = 'f' * 40
             elif change == 'review':
-                self.api.requested_changes.add(1)
+                self.api.approved = False
             elif change == 'oca':
                 self.api.oca_ok = False
             else:
@@ -220,7 +280,7 @@ class PipelineTests(unittest.TestCase):
         self.api.add_pull(number, resolved, branch, 'example/ce')
         return incoming, resolved
 
-    def test_resolution_prs_without_approval_are_published_atomically(self):
+    def test_two_forward_conflicts_require_both_reviews_before_atomic_publication(self):
         self.repo.git('checkout', 'innovation')
         innovation_tip = self.repo.commit('fix.cc', 'int innovation;\n')
         self.repo.git('checkout', 'trunk')
@@ -239,6 +299,11 @@ class PipelineTests(unittest.TestCase):
         lts_candidate, innovation_resolution = self.open_resolution_pull(
             2, 'innovation', 0, 'int fix, innovation;\n')
         self.api.missing_review.add(2)
+        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+            self.plan(2)
+        self.assertEqual(branch_tips(), original_tips)
+
+        self.api.missing_review.remove(2)
         with self.assertRaisesRegex(Blocked, 'Conflict in trunk'):
             self.plan(2)
         self.assertEqual(branch_tips(), original_tips)
@@ -246,7 +311,11 @@ class PipelineTests(unittest.TestCase):
             3, 'trunk', 1, 'int fix, innovation, trunk;\n')
         self.assertEqual(trunk_incoming, innovation_resolution)
         self.api.missing_review.add(3)
-        self.api.missing_review.add(1)
+        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+            self.plan(2, 3)
+        self.assertEqual(branch_tips(), original_tips)
+
+        self.api.missing_review.remove(3)
         plan = self.plan(2, 3)
         candidates = [lts_candidate, innovation_resolution, trunk_resolution]
         self.assertEqual([step['branch'] for step in plan['steps']], branches)
@@ -263,12 +332,12 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual(branch_tips(), original_tips)
 
         for number in (2, 3):
-            with self.subTest(change_request_on=number):
-                self.api.requested_changes.add(number)
-                with self.assertRaisesRegex(Blocked, 'A reviewer requested changes'):
+            with self.subTest(revoked_review=number):
+                self.api.missing_review.add(number)
+                with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
                     publish(self.api, self.policy, plan, self.directory)
                 self.assertEqual(branch_tips(), original_tips)
-                self.api.requested_changes.remove(number)
+                self.api.missing_review.remove(number)
 
         publish(self.api, self.policy, plan, self.directory)
         self.assertEqual(branch_tips(), candidates)
@@ -309,14 +378,49 @@ class PipelineTests(unittest.TestCase):
         self.assertIn(moved, summary.call_args.args[0])
         self.assertIn('different parents', summary.call_args.args[0])
 
-    def test_resolution_change_request_blocks_preparation_and_head_change_blocks_publication(self):
-        _, resolved, target = self.resolution_pull()
-        self.api.requested_changes.add(2)
-        with self.assertRaisesRegex(Blocked, 'A reviewer requested changes'):
+    def test_reviewed_forward_resolution_overrides_clean_automatic_merge(self):
+        with self.assertRaises(Blocked):
+            prepare(self.api, self.policy, 1, self.directory, 'owner', prepare_forward='innovation')
+        self.assertFalse((self.directory / 'plan.json').exists())
+        self.assertEqual(self.api.branch('lts'), self.repo.base)
+        self.repo.git('fetch', str(self.directory / 'conflict.bundle'), 'refs/ce-candidates/0')
+        incoming = self.repo.git('rev-parse', 'FETCH_HEAD')
+        self.repo.git('checkout', '-b', 'innovation-override', self.repo.base)
+        self.repo.git('merge', '--no-ff', '--no-commit', incoming)
+        resolved = self.repo.commit('fix.cc', 'int innovation_fix;\n')
+        self.repo.git('push', str(self.remote), f'{resolved}:refs/pull/2/head')
+        self.api.add_pull(2, resolved, 'innovation', 'example/ce')
+
+        with self.assertRaisesRegex(Blocked, 'later branch without a supplied resolution PR'):
+            prepare(self.api, self.policy, 1, self.directory, 'owner', [2], prepare_forward='innovation')
+        plan = self.plan(2)
+        self.assertEqual(plan['steps'][1]['after'], resolved)
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.remote_git('show', 'lts:fix.cc'), 'int fix;')
+        self.assertEqual(self.remote_git('show', 'innovation:fix.cc'), 'int innovation_fix;')
+        self.assertEqual(self.remote_git('show', 'trunk:fix.cc'), 'int innovation_fix;')
+
+    def test_clean_forward_resolution_requires_both_current_parents(self):
+        self.repo.git('push', str(self.remote), f'{self.head}:refs/pull/2/head')
+        self.api.add_pull(2, self.head, 'innovation', 'example/ce')
+        with patch.object(self.api, 'summary') as summary, self.assertRaises(Blocked):
             self.plan(2)
-        self.api.requested_changes.clear()
+        self.assertIn('different parents', summary.call_args.args[0])
+        self.assertTrue((self.directory / 'conflict.bundle').is_file())
+        self.assertFalse((self.directory / 'plan.json').exists())
+
+    def test_resolution_review_and_head_must_still_match_at_publication(self):
+        _, resolved, target = self.resolution_pull()
+        self.api.missing_review.add(2)
+        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+            self.plan(2)
+        self.api.missing_review.clear()
         plan = self.plan(2)
 
+        self.api.missing_review.add(2)
+        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+            publish(self.api, self.policy, plan, self.directory)
+        self.api.missing_review.clear()
         self.api.pulls[2]['head']['sha'] = self.head
         with self.assertRaisesRegex(Blocked, 'Resolution PR #2 changed'):
             publish(self.api, self.policy, plan, self.directory)
@@ -353,15 +457,22 @@ class AuthorizationTests(unittest.TestCase):
         api.repo.return_value = comment
         api.can_integrate.return_value = True
         with patch.dict(os.environ, GITHUB_REPOSITORY='example/ce'):
-            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', []))
-            event['comment']['body'] = comment['body'] = '  /integrate '
-            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', []))
-            event['comment']['body'] = comment['body'] = ' /integrate #23  '
-            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [23]))
+            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [], None, ()))
+            event['comment']['body'] = comment['body'] = '/integrate #23'
+            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [23], None, ()))
             event['comment']['body'] = comment['body'] = '/integrate #23 #24'
             three_versions = dict(POLICY, branches=['lts', 'innovation', 'trunk'])
-            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23, 24]))
-            for invalid in ('/integrate 23', '/integrate #23 #23', '/integrate #0', '/integrate #23;'):
+            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23, 24], None, ()))
+            event['comment']['body'] = comment['body'] = '/integrate #23 --prepare-forward=trunk'
+            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23], 'trunk', ()))
+            event['comment']['body'] = comment['body'] = '/integrate --null-merge=9.7,trunk'
+            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [], None, ('9.7', 'trunk')))
+            event['comment']['body'] = comment['body'] = '/integrate #23 --null-merge=9.7 --prepare-forward=trunk'
+            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23], 'trunk', ('9.7',)))
+            for invalid in ('/integrate 23', '/integrate #23 #23', '/integrate #0', '/integrate #23;',
+                            '/integrate --null-merge=', '/integrate --null-merge=trunk,',
+                            '/integrate --null-merge=trunk,,9.7', '/integrate --null-merge=trunk,trunk',
+                            '/integrate --null-merge=trunk --null-merge=9.7'):
                 event['comment']['body'] = comment['body'] = invalid
                 with self.subTest(command=invalid), self.assertRaises(Blocked):
                     authorize(api, POLICY, event)

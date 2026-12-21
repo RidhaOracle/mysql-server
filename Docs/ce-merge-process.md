@@ -1,29 +1,33 @@
 # Merge pipeline
 
 A collaborator with Write access or higher comments `/integrate` on an
-open PR. During pipeline iteration, approval is optional for source and
-conflict-resolution PRs. Unresolved review conversations and change requests
-from collaborators with Write access or higher still block integration.
-The collaborator who applied `OCA Verified` must also have Write access or higher.
+approved PR. The collaborator who applied `OCA Verified` must also have
+Write access or higher. If verification is missing or the label was applied
+by someone without sufficient access, the bot asks an authorized maintainer
+to verify the contribution and apply the label.
 The PR must target `8.0`, `8.4`, `9.7`, or `trunk`. Target the oldest applicable version;
 the pipeline always continues through trunk.
+
+Once the bot authorizes the request, it reacts to the `/integrate` comment
+with 🚀 and posts a new PR comment linking to the GitHub Actions run.
 
 One GitHub Actions run does three things:
 
 1. **Prepare:** validate the maintainer and source review, then prepare local
    candidates for the source version and every later version. A conflict fails
    this job before any version branch changes.
-2. **Demo check:** acknowledge each affected version and report that CI was
-   skipped. Restore build, MTR, unit, and formatting
-   checks before using this workflow for regular integration.
+2. **Test:** run every affected version in parallel using the ordinary shared
+   `scripts/ci` commands: GCC/Clang debug builds, four MTR shards, unit tests,
+   and formatting. All jobs must succeed. There are no demo shortcuts or CI
+   reuse rules.
 3. **Publish:** preserve the original PR commits in a merge commit on the
    target branch, then carry that commit through the newer branches. Push the
-   prepared commits in one atomic Git transaction. Each update requires the
+   exact tested commits in one atomic Git transaction. Each update requires the
    branch tip used for testing. The source PR receives links to the published
    commits. GitHub can mark the PR merged once its head is reachable from the
    target branch.
 
-| PR target | Versions prepared and published atomically |
+| PR target | Versions tested in parallel and published atomically |
 | --- | --- |
 | `8.0` | `8.0` → `8.4` → `9.7` → `trunk` |
 | `8.4` | `8.4` → `9.7` → `trunk` |
@@ -31,7 +35,7 @@ One GitHub Actions run does three things:
 | `trunk` | `trunk` |
 
 PR checks read the MTR profile from the target branch's trusted merge policy.
-The integration plan uses the default branch's policy for each candidate. Keep both
+Integration uses the default branch's policy for each candidate. Keep both
 copies aligned. The 8.0 and 8.4 profiles exclude the newer
 `component_connection_control`, `jdv` and `router` suites.
 The source PR links to the workflow run, where Actions shows progress and failures.
@@ -48,9 +52,8 @@ with `git merge-base --is-ancestor <older> <newer>` before integrating an
 
 ## No persistent coordinator
 
-Different PRs can run in parallel. Requests on the same PR queue behind
-the active run. Once authorized, the bot reacts with 🚀 to the command
-and posts a new PR comment linking to the Actions run.
+Different PRs can prepare and test in parallel. Requests on the same PR
+queue behind the active run.
 
 Opening, reopening or pushing to a PR creates an **Integration PR revision**
 run. This workflow has no token permissions and checks out no code. GitHub
@@ -86,42 +89,49 @@ is a fast-forward and uses the original tested tip as an explicit lease.
 ## Resolve a merge conflict
 
 If the conflict is on the original PR's target, resolve it on the original PR
-and rerun `/integrate`. For a conflict on a later branch, the failed
-run's summary lists the files, the destination tip, the proposed incoming
-commit, and the ref to fetch from the `merge-conflict` artifact.
+and get the new head approved. For a conflict on a later branch, the bot
+comments on the original PR with the exact merge inputs, an artifact link,
+and the retry command. Use the branch and ref from that comment.
 
-For example, to resolve a conflict on `9.7`, download and extract
-`conflict.bundle` and use the ref and destination SHA from the summary:
-
-```sh
-git fetch origin
-git fetch ./conflict.bundle refs/ce-candidates/0
-git switch -c resolve/123-9.7 9.7_DESTINATION_SHA
-git merge --no-ff --no-commit FETCH_HEAD
-# Resolve the files and stage the fixes, then create the merge commit.
-git commit
-git push -u origin resolve/123-9.7
-```
-
-Open a PR from the temporary branch into `9.7`.
+Run the commands in the comment from your local clone. Push the temporary
+resolution branch to your fork and open a PR against the named destination in
+the integration repository. Get the resolution PR's head approved.
 Keep it open for `/integrate` to use. On the **original** PR, comment
 `/integrate #456`, where `456` is the resolution PR number. If a later
 merge also conflicts, create another resolution PR and pass both numbers,
 for example `/integrate #456 #457`.
 
+For an intentional branch-specific change, comment
+`/integrate --prepare-forward=trunk` to get the inputs for a reviewed forward
+PR even if the automatic merge would be clean. This request prepares the
+artifact and stops before publishing. After the forward PR is approved, use
+`/integrate #456` on the original PR, replacing `456` with that PR's number.
+
 The resolution commit must have exactly two parents in order. The first
 must be the destination tip and the second must be the proposed incoming
 commit. If either input changes, use the new inputs from the failed run to
-refresh the resolution. The pipeline rechecks the resolution PRs for review
-objections before publishing all tested commits together.
+refresh the resolution and obtain a fresh review. The pipeline rechecks
+the resolution reviews before publishing all tested commits together.
+
+## Carry a change forward in history only
+
+On an `8.4` PR, `/integrate --null-merge=9.7,trunk` applies the change to
+`8.4` and records it in the history of `9.7` and `trunk`. Each named branch
+gets a two-parent merge commit with the same file tree as its current tip.
+Use a comma-separated list of later branches. A branch can use either a null
+merge or a reviewed forward PR. For example, `/integrate #456 --null-merge=trunk`
+can use a reviewed `9.7` forward PR and keep `trunk`'s files unchanged.
+All affected branches still run the required tests and publish atomically.
 
 ## Failure handling
 
 A test failure or preparation conflict leaves all release branches unchanged.
-A changed branch tip or a rejected ref update rejects the entire atomic push.
-After a fix, rerun `/integrate` with any resolution PR numbers. If a push
-response is lost, compare every remote tip with the tested plan before restarting. GitHub's PR status and the workflow's publication
-comment are recorded separately from the branch updates.
+The formatting job identifies its target branch. If a target moves during
+testing, the bot reports the old and new tips and notes any resolution PRs
+that may need refreshing. A rejected ref update rejects the entire atomic
+push. Retry the original command with any updated resolution PRs. If a push
+response is lost, compare every remote tip with the tested plan before
+restarting. GitHub records the publication comment separately from the push.
 
 ## Configuration and cutover
 
@@ -135,9 +145,8 @@ secret. The account needs direct-push permission to the version branches and
 access to read PRs, reviews, and issue events and to publish PR comments and
 commit statuses. Configure the rulesets so only the automation account can
 update these branches and the rules allow its atomic fast-forward push. The
-workflow checks for review objections, OCA, and the configured test jobs
-before publishing. Restore required reviewer approval before production
-by reverting the temporary approval change. Test jobs receive no secret. The workflow leaves ruleset configuration to repository
+workflow still verifies human approval, OCA, and CI before publishing. Test
+jobs receive no secret. The workflow leaves ruleset configuration to repository
 administrators.
 Every supported version must contain the trusted shared `scripts/ci` commands.
 
@@ -148,6 +157,36 @@ the replacement never reads or writes it. On the fork, confirm the rulesets
 accept a multi-branch atomic push, a stale tip prevents every update, and an
 original PR targeting a non-default release branch shows **Merged** after
 publication.
+
+If the fork still has `oca:verified`, have an authorized maintainer verify
+and apply `OCA Verified` to affected open PRs before retiring the legacy label.
+
+### Verify PR workflow startup on the beta fork
+
+GitHub's default public-repository policy blocked `pull_request_target` runs
+of all four workflows before they started. In the fork's **Settings → Actions
+→ Policies**, create a workflow execution policy targeting the beta workflows
+you intend to run and permit `pull_request_target` for them. Keep their pinned
+actions allowed. [GitHub workflow execution policies](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution#creating-a-workflow-execution-policy)
+
+[Auto Label](https://github.com/RidhaOracle/mysql-server/actions/runs/49277432718)
+· [Reset PR Head State](https://github.com/RidhaOracle/mysql-server/actions/runs/49277434581)
+· [Codex PR Review](https://github.com/RidhaOracle/mysql-server/actions/runs/49277430372)
+· [Assign Code Owners](https://github.com/RidhaOracle/mysql-server/actions/runs/50813270632)
+
+Keep Auto Label, Reset PR Head State and Assign Code Owners
+enabled. Confirm `.github/labeler.yml` is on the default branch and the
+supported target branches have a wildcard `CODEOWNERS` entry with an eligible
+fork collaborator. On the fork's **Actions** tab, open **Codex PR Review**
+and choose **Disable workflow** unless the beta is testing it with configured
+credentials and a reviewed workflow definition and generated lock file.
+
+Open a test PR from a contributor fork, push another commit, then apply
+`OCA Verified` as a maintainer. Verify Auto Label and Reset PR Head State run
+on open and update, and Assign Code Owners responds to the OCA label. If an
+enabled workflow says **Run failed at startup**, check its run annotation
+against the fork's Actions settings and workflow version before changing the
+workflow. A successful `/integrate` run does not verify these PR workflows.
 
 Local regression checks:
 

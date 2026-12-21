@@ -13,6 +13,10 @@ import urllib.request
 from .policy import Blocked, require, sha
 
 
+class OcaVerificationBlocked(Blocked):
+    """The source PR needs OCA verification by an authorized maintainer."""
+
+
 def authorization_identity(pr):
     """Bind an integration request to a PR revision, target, and propagation instructions."""
     digest = hashlib.sha256(json.dumps([pr["base"]["ref"], pr["head"]["sha"],
@@ -128,12 +132,16 @@ class GitHub:
 
     def oca(self, pr):
         label = self.policy["oca_label"]
-        require(any(x["name"] == label for x in pr["labels"]), "OCA verification is missing")
+        maintainer = "Ask a maintainer with Write, Maintain, or Admin access to verify the OCA"
+        retry = "Then repeat the original `/integrate` command with the same arguments."
+        if not any(x["name"] == label for x in pr["labels"]):
+            raise OcaVerificationBlocked(f"Missing `{label}`. {maintainer} and apply the label. {retry}")
         events = [e for e in self.pages(f'/issues/{pr["number"]}/events')
                   if e["event"] in ("labeled", "unlabeled") and e.get("label", {}).get("name") == label]
-        require(events and events[-1]["event"] == "labeled"
-                and self.can_integrate(events[-1]["actor"]["login"]),
-                "OCA label lacks trusted verification provenance")
+        if not (events and events[-1]["event"] == "labeled"
+                and self.can_integrate(events[-1]["actor"]["login"])):
+            raise OcaVerificationBlocked(
+                f"Untrusted `{label}`. {maintainer}, then remove and reapply the label. {retry}")
 
     def status(self, pr, name, conclusion, summary, candidate=None):
         state = {"success": "success", "neutral": "pending", "action_required": "error"}.get(conclusion, conclusion)
@@ -158,7 +166,7 @@ class GitHub:
             logging.warning("Could not react to /integrate: %s", error)
         self.repo(f"/issues/{number}/comments", "POST", {
             "body": f"Integration started. [Follow the integration run]({run_url})\n\n"
-                    "Demo only: version CI is skipped. Review, conflicts, and moved-branch checks still apply."
+                    "All affected versions must pass before merging. Conflicts or moved branches stop the run."
         })
 
     def comment(self, pr, key, body):

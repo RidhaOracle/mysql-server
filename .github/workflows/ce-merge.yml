@@ -39,7 +39,7 @@ jobs:
           import json, os
           with open(os.environ["GITHUB_EVENT_PATH"]) as event:
               body = json.load(event)["comment"]["body"].strip()
-          if body == "/integrate" or body.startswith("/integrate #"):
+          if body == "/integrate" or body.startswith("/integrate "):
               with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                   print("matched=true", file=output)
       - id: prepare
@@ -56,7 +56,8 @@ jobs:
           name: merge-candidates
           path: pipeline/
           retention-days: 1
-      - name: Upload the proposed commit for conflict resolution
+      - id: conflict
+        name: Upload the proposed commit for conflict resolution
         if: failure() && steps.prepare.outcome == 'failure' && hashFiles('pipeline/conflict.bundle') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -64,6 +65,12 @@ jobs:
           path: pipeline/conflict.bundle
           retention-days: 7
           overwrite: true
+      - name: Post merge recovery on the original PR
+        if: failure() && steps.prepare.outcome == 'failure' && hashFiles('pipeline/recovery.json') != ''
+        env:
+          CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
+          CE_CONFLICT_ARTIFACT_URL: ${{ steps.conflict.outputs.artifact-url }}
+        run: python3 -m scripts.ce_merge.recovery
   tests:
     needs: prepare
     if: needs.prepare.outputs.versions != ''
@@ -98,7 +105,7 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           merge-multiple: true
           path: pipeline
-      - name: Publish the demo candidates atomically
+      - name: Publish the tested versions atomically
         env:
           GH_TOKEN: ${{ github.token }}
           CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
