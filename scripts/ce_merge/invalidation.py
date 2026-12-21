@@ -52,8 +52,9 @@ def invalidate(api, event, run_id):
                 if str(error) == "GitHub API returned HTTP 404":
                     continue  # Deleted comments cannot authorize an integration.
                 raise
+            body = comment["body"].strip()
             if (comment["created_at"] > cutoff or
-                    not re.fullmatch(r"/integrate(?: #[1-9][0-9]*)*", comment["body"].strip()) or
+                    not (body == "/integrate" or body.startswith("/integrate ")) or
                     not api.can_integrate(comment["user"]["login"])):
                 continue
             path = f'/actions/runs/{run["id"]}'
@@ -66,7 +67,7 @@ def invalidate(api, event, run_id):
             body = (f'[Integration cancelled]({run["html_url"]}). A push changed PR #{number} '
                     f'from `{before[:12]}` to `{after[:12]}`.\n\n'
                     'Review the latest changes and post a fresh `/integrate` command '
-                    'with any required resolution PRs.')
+                    'with the same options and any refreshed resolution PRs.')
             api.repo(f"/issues/{number}/comments", "POST", {"body": body})
 
 

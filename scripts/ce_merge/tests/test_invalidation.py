@@ -30,6 +30,11 @@ class InvalidationTests(unittest.TestCase):
         for text in ("aaaaaaaaaaaa", "bbbbbbbbbbbb", self.run["html_url"], "fresh `/integrate`"):
             self.assertIn(text, writes[1][2]["body"])
 
+    def test_cancel_stale_null_merge_request(self):
+        self.comment["body"] = "/integrate --null-merge=9.7,trunk"
+        invalidate(self.api, self.event, 8)
+        self.api.repo.assert_any_call("/actions/runs/7/cancel", "POST")
+
     def test_run_completed_before_cancellation(self):
         self.api.repo.side_effect = [
             {"created_at": self.comment["created_at"]}, self.comment,
