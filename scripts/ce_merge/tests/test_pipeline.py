@@ -349,7 +349,9 @@ class AuthorizationTests(unittest.TestCase):
         api.can_integrate.return_value = True
         with patch.dict(os.environ, GITHUB_REPOSITORY='example/ce'):
             self.assertEqual(authorize(api, POLICY, event), (1, 'owner', []))
-            event['comment']['body'] = comment['body'] = '/integrate #23'
+            event['comment']['body'] = comment['body'] = '  /integrate '
+            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', []))
+            event['comment']['body'] = comment['body'] = ' /integrate #23  '
             self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [23]))
             event['comment']['body'] = comment['body'] = '/integrate #23 #24'
             three_versions = dict(POLICY, branches=['lts', 'innovation', 'trunk'])

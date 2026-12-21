@@ -12,7 +12,7 @@ jobs:
   prepare:
     if: >-
       github.event.issue.pull_request &&
-      (github.event.comment.body == '/integrate' || startsWith(github.event.comment.body, '/integrate #'))
+      contains(github.event.comment.body, '/integrate')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -30,12 +30,24 @@ jobs:
             scripts/ce_merge
             .github/ce-merge-policy.json
           sparse-checkout-cone-mode: false
+      - id: command
+        name: Check the trimmed command before using the merge token
+        shell: python
+        run: |
+          import json, os
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              body = json.load(event)["comment"]["body"].strip()
+          if body == "/integrate" or body.startswith("/integrate #"):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("matched=true", file=output)
       - id: prepare
+        if: steps.command.outputs.matched == 'true'
         name: Prepare every affected version
         env:
           CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
         run: python3 -m scripts.ce_merge.pipeline prepare
       - id: candidates
+        if: steps.prepare.outputs.versions != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: merge-candidates
@@ -51,6 +63,7 @@ jobs:
           overwrite: true
   tests:
     needs: prepare
+    if: needs.prepare.outputs.versions != ''
     permissions:
       contents: read
     strategy:
