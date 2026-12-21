@@ -16,7 +16,7 @@ concurrency:
 jobs:
   mtr:
     name: MTR (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # A full default MTR selection needs substantially more time than the
     # retired smoke check. 360 minutes is GitHub-hosted runners' job maximum.
     timeout-minutes: 360
