@@ -48,7 +48,13 @@ with `git merge-base --is-ancestor <older> <newer>` before integrating an
 
 ## No persistent coordinator
 
-Actions serializes merge pipeline runs with one repository concurrency group.
+Different PRs can run in parallel. Requests on the same PR queue behind
+the active run. Once authorized, the bot reacts with 🚀 to the command
+and posts a new PR comment linking to the Actions run.
+
+Only one run publishes at a time. If a target branch moves, repeat the
+command to prepare fresh candidates against the updated branch tips.
+
 Each run reads the original PR and any resolution PRs named in the maintainer
 comment. The temporary candidate
 bundle and test plan are artifacts of that run, retained for one day. They are

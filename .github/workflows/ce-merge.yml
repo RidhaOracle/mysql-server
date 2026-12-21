@@ -5,7 +5,7 @@ on:
     types: [created]
 permissions: {}
 concurrency:
-  group: ce-merge-${{ github.repository }}
+  group: ce-merge-pr-${{ github.repository }}-${{ github.event.issue.number }}
   cancel-in-progress: false
   queue: max
 jobs:
@@ -67,6 +67,10 @@ jobs:
       suites: ${{ toJSON(matrix.version.suites) }}
   merge:
     needs: [prepare, tests]
+    concurrency:
+      group: ce-merge-publish-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     permissions:
       contents: read

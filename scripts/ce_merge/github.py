@@ -151,6 +151,16 @@ class GitHub:
             payload["target_url"] = f'https://github.com/{self.policy["repository"]}/actions/runs/{int(run_id)}'
         return self.repo(f"/statuses/{head}", "POST", payload)
 
+    def announce_start(self, number, comment_id, run_url):
+        try:
+            self.repo(f"/issues/comments/{comment_id}/reactions", "POST", {"content": "rocket"})
+        except (Blocked, ConnectionError) as error:
+            logging.warning("Could not react to /integrate: %s", error)
+        self.repo(f"/issues/{number}/comments", "POST", {
+            "body": f"Integration started. [Follow the integration run]({run_url})\n\n"
+                    "Demo only: version CI is skipped. Review, conflicts, and moved-branch checks still apply."
+        })
+
     def comment(self, pr, key, body):
         marker = f"<!-- ce-merge:{key} -->"
         text = marker + "\n" + body
