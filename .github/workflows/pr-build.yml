@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   build:
+    # TODO(CE demo): remove this switch and its reporter guard after stabilization.
+    if: github.repository != 'RidhaOracle/mysql-server' || vars.CE_PAUSE_BUILDS != 'true'
     name: Debug build (${{ matrix.compiler }})
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -68,14 +70,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ matrix.compiler }}-${{ github.event.pull_request.head.sha }}
-          restore-keys: ccache-${{ matrix.compiler }}-
+          key: ce-ubuntu24-${{ matrix.compiler }}-${{ github.base_ref }}-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            ce-ubuntu24-${{ matrix.compiler }}-${{ github.base_ref }}-
+            ce-ubuntu24-${{ matrix.compiler }}-trunk-
       - name: Show runner resources
         working-directory: source
         run: |
           echo "CPU cores: $(nproc)"
           free -h
           df -h .
+      - name: Reset ccache counters
+        run: ccache --zero-stats
       - name: Build
         working-directory: source
         run: ../trusted/scripts/ci/build.sh debug

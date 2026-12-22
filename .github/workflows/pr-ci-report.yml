@@ -17,7 +17,8 @@ jobs:
     # TODO(CE demo): restore MTR reporting when the four shards run again.
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      (github.repository != 'RidhaOracle/mysql-server' || github.event.workflow_run.name != 'MTR')
+      (github.repository != 'RidhaOracle/mysql-server' || (github.event.workflow_run.name != 'MTR' &&
+        (github.event.workflow_run.name != 'PR Build' || vars.CE_PAUSE_BUILDS != 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

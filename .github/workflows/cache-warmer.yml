@@ -5,6 +5,8 @@ on:
   push:
     branches: [trunk]
     paths-ignore: ["Docs/**", "**/*.md"]
+  schedule:
+    - cron: '17 0 * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -14,28 +16,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    if: github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.result }}
+    steps:
+      - id: plan
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const caches = await github.paginate(github.rest.actions.getActionsCacheList, {
+              ...context.repo, ref: 'refs/heads/trunk', per_page: 100,
+            });
+            const keys = new Set(caches.map(cache => cache.key));
+            const branches = context.eventName === 'push' ? ['trunk'] : ['trunk', '8.0', '8.4', '9.7'];
+            const matrix = [];
+            for (const branch of branches) {
+              const { data } = await github.rest.git.getRef({ ...context.repo, ref: 'heads/' + branch });
+              const sha = data.object.sha;
+              for (const compiler of branch === 'trunk' ? ['gcc', 'clang'] : ['gcc']) {
+                const prefix = 'ce-ubuntu24-' + compiler + '-' + branch + '-';
+                if (keys.has(prefix + sha)) continue;
+                const limit = compiler === 'clang' ? '1600M' : branch === 'trunk' ? '2200M' : '1750M';
+                matrix.push({branch, compiler, prefix, sha, limit});
+              }
+            }
+            return matrix;
   warm:
-    name: Warm ${{ matrix.compiler }} cache
-    if: ${{ github.ref == 'refs/heads/trunk' }}
-    runs-on: ubuntu-latest
+    needs: plan
+    name: Warm ${{ matrix.branch }} ${{ matrix.compiler }} cache
+    if: needs.plan.outputs.matrix != '[]' && needs.plan.outputs.matrix != ''
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
       contents: read
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        compiler: [gcc, clang]
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
       CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
     steps:
       # Use the same checkout path as the PR workflows so ccache sees stable
       # source and build paths across trusted trunk and pull request builds.
-      - name: Check out trusted trunk
+      - name: Check out trusted branch tip
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ matrix.sha }}
           persist-credentials: false
           path: source
+      - name: Verify branch snapshot
+        run: test "$(git -C source rev-parse HEAD)" = "${{ matrix.sha }}"
       - name: Install toolchain
         working-directory: source
         run: scripts/ci/bootstrap.sh
@@ -50,28 +87,33 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ matrix.compiler }}-${{ github.sha }}
-          restore-keys: ccache-${{ matrix.compiler }}-
+          key: ${{ matrix.prefix }}${{ matrix.sha }}
+          restore-keys: ${{ matrix.prefix }}
       - name: Limit ccache size
         run: |
-          ccache --set-config=max_size=2G
+          ccache --set-config=max_size=${{ matrix.limit }}
           ccache --cleanup
+          ccache --zero-stats
       - name: Build
         working-directory: source
         run: scripts/ci/build.sh debug
+      - name: Enforce cache size before saving
+        run: ccache --cleanup
       - name: Show ccache stats
         if: always()
         run: ccache --show-stats
 
   prune:
     name: Retain recent trusted caches
-    if: ${{ always() && github.ref == 'refs/heads/trunk' }}
-    needs: warm
+    if: always() && needs.plan.result == 'success' && needs.warm.result == 'success'
+    needs: [plan, warm]
     runs-on: ubuntu-24.04
     permissions:
       actions: write
     steps:
-      - name: Keep two cache generations per key family
+      - name: Keep the latest cache per branch and compiler
+        env:
+          WARM_MATRIX: ${{ needs.plan.outputs.matrix }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -88,12 +130,12 @@ jobs:
               if (data.actions_caches.length < 100) break;
             }
 
-            const families = ['ccache-gcc-', 'ccache-clang-', 'boost-'];
+            const families = ['boost-', ...JSON.parse(process.env.WARM_MATRIX).map(entry => entry.prefix)];
             for (const prefix of families) {
               const matching = caches
                 .filter((cache) => cache.key.startsWith(prefix))
                 .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at));
-              for (const cache of matching.slice(2)) {
+              for (const cache of matching.slice(prefix === 'boost-' ? 2 : 1)) {
                 await github.rest.actions.deleteActionsCacheById({
                   ...context.repo,
                   cache_id: cache.id,
