@@ -105,14 +105,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-gcc-${{ github.event.pull_request.head.sha }}
-          restore-keys: ccache-gcc-
+          key: ce-ubuntu24-gcc-${{ github.base_ref }}-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            ce-ubuntu24-gcc-${{ github.base_ref }}-
+            ce-ubuntu24-gcc-trunk-
       - name: Show runner resources
         working-directory: source
         run: |
           echo "CPU cores: $(nproc)"
           free -h
           df -h .
+      - name: Reset ccache counters
+        run: ccache --zero-stats
       - name: Build
         working-directory: source
         run: ../trusted/scripts/ci/build.sh debug

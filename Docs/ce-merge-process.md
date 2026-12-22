@@ -23,9 +23,12 @@ One GitHub Actions run does three things:
    `scripts/ci` commands: GCC/Clang debug builds, four MTR shards, unit tests,
    and formatting. During the temporary demo on `RidhaOracle/mysql-server`,
    PRs and `/integrate` skip MTR. GCC still runs unit tests. Both compiler
-   builds and formatting remain enabled. Skipped MTR produces no pass label.
+   builds and formatting remain enabled. Setting the repository variable
+   `CE_PAUSE_BUILDS=true` also pauses compiler and unit-test jobs on this
+   beta fork. Unset it to resume them. Formatting and pipeline regression
+   tests stay active. Skipped jobs produce no pass labels.
    TODO(CE demo): restore the MTR jobs and reporter and remove the temporary
-   GCC unit-test steps at the end of the demo.
+   GCC unit-test steps and build pause switches at the end of the demo.
 3. **Publish:** preserve the original PR commits in a merge commit on the
    target branch, then carry that commit through the newer branches. Push the
    exact tested commits in one atomic Git transaction. Each update requires the
@@ -199,3 +202,19 @@ Local regression checks:
 ```sh
 python3 -W error::ResourceWarning -m unittest discover -s scripts/ce_merge/tests -v
 ```
+
+
+## Compiler caches
+
+Trusted trunk pushes warm GCC and Clang. Every day at 00:17 UTC the warmer
+checks trunk and the 8.0, 8.4 and 9.7 release tips. It builds only missing
+compiler and commit pairs, including any evicted entries. Run Trusted Build
+Cache manually on trunk to seed the same set. Releases warm GCC for builds
+and MTR. Clang falls back to trunk. Only trusted jobs save compiler caches.
+
+Integration and same-repository PR builds prefer an exact base SHA, then
+the latest cache for that branch and compiler, then trunk. All producers
+and consumers use Ubuntu 24.04 and the same checkout path. Check the
+restored key and the per-build ccache statistics in the run log. A cache
+download alone does not establish compiler hits. Daily MTR shares its build
+across shards as a one-day artifact to leave cache space for compiler objects.

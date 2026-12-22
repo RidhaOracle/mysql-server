@@ -8,7 +8,7 @@ on:
 
 permissions: {}
 
-# Build the current trusted trunk once, cache that exact build, then run the
+# Build the current trusted trunk once, share that exact build, then run the
 # same default MTR selection used for pull requests. A failed matrix job makes
 # the workflow run fail and leaves its server and test logs attached for
 # diagnosis.
@@ -18,7 +18,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build cached trunk
+    name: Build trusted trunk
+    outputs:
+      archive: ${{ steps.upload.outputs.artifact-id }}
     if: ${{ github.ref == 'refs/heads/trunk' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -47,24 +49,26 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-gcc-${{ github.sha }}
-          restore-keys: ccache-gcc-
-      - name: Restore trunk build cache
-        id: build-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: source/build
-          key: daily-mtr-build-gcc-${{ github.sha }}
+          key: ce-ubuntu24-gcc-trunk-${{ github.sha }}
+          restore-keys: |
+            ce-ubuntu24-gcc-trunk-
+      - name: Reset ccache counters
+        run: ccache --zero-stats
       - name: Build
-        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
         working-directory: source
         run: scripts/ci/build.sh debug
-      - name: Save trunk build cache
-        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Preserve modes and symlinks without displacing compiler caches.
+      - name: Archive this run's build
+        run: tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" -C source build
+      - name: Share build with MTR shards
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          path: source/build
-          key: daily-mtr-build-gcc-${{ github.sha }}
+          name: daily-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
       - name: Show ccache stats
         if: always()
         run: ccache --show-stats
@@ -102,17 +106,14 @@ jobs:
       - name: Install toolchain
         working-directory: source
         run: scripts/ci/bootstrap.sh
-      - name: Restore cached trunk build
-        id: build-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Download this run's build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          path: source/build
-          key: daily-mtr-build-gcc-${{ github.sha }}
-      - name: Verify cached build
-        if: ${{ steps.build-cache.outputs.cache-hit != 'true' }}
-        run: |
-          echo "::error::The build job did not produce the expected trunk build cache."
-          exit 1
+          artifact-ids: ${{ needs.build.outputs.archive }}
+          path: ${{ runner.temp }}/daily-build
+          merge-multiple: true
+      - name: Restore executable files and symlinks
+        run: tar --zstd -xf "$RUNNER_TEMP/daily-build/build.tar.zst" -C source
       - name: Show runner resources
         working-directory: source
         run: |

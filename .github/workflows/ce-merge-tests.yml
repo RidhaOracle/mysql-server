@@ -5,6 +5,8 @@ on:
     paths:
       - 'scripts/ce_merge/**'
       - 'scripts/ci/**'
+      - '.github/workflows/cache-warmer.yml'
+      - '.github/workflows/daily-mtr.yml'
       - '.github/workflows/mtr.yml'
       - '.github/workflows/pr-ci-report.yml'
       - '.github/workflows/pr-build.yml'

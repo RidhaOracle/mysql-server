@@ -23,13 +23,11 @@ on:
         type: string
 permissions:
   contents: read
-env:
-  # These disposable jobs do not restore a compiler cache. Avoid storing a
-  # second copy of large debug objects beside the build itself.
-  CCACHE_DISABLE: '1'
 # Tests run without the merge credential on disposable runners.
 jobs:
   build:
+    # TODO(CE demo): remove this switch and its reporter guard after stabilization.
+    if: github.repository != 'RidhaOracle/mysql-server' || vars.CE_PAUSE_BUILDS != 'true'
     name: Debug build (${{ matrix.compiler }})
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -111,9 +109,22 @@ jobs:
       - name: Install toolchain
         working-directory: source
         run: ../trusted/scripts/ci/bootstrap.sh
+      - name: Restore compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ccache
+          key: ce-ubuntu24-${{ matrix.compiler }}-${{ inputs.branch }}-${{ inputs.base }}
+          restore-keys: |
+            ce-ubuntu24-${{ matrix.compiler }}-${{ inputs.branch }}-
+            ce-ubuntu24-${{ matrix.compiler }}-trunk-
+      - name: Reset ccache counters
+        run: ccache --zero-stats
       - name: Build
         working-directory: source
         run: ../trusted/scripts/ci/build.sh debug
+      - name: Show ccache stats
+        if: always()
+        run: ccache --show-stats
       - name: Run unit tests (CE demo, MTR skipped)
         if: github.repository == 'RidhaOracle/mysql-server' && matrix.compiler == 'gcc'
         working-directory: source
@@ -147,9 +158,22 @@ jobs:
       - name: Install toolchain
         working-directory: source
         run: ../trusted/scripts/ci/bootstrap.sh
+      - name: Restore compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ccache
+          key: ce-ubuntu24-gcc-${{ inputs.branch }}-${{ inputs.base }}
+          restore-keys: |
+            ce-ubuntu24-gcc-${{ inputs.branch }}-
+            ce-ubuntu24-gcc-trunk-
+      - name: Reset ccache counters
+        run: ccache --zero-stats
       - name: Build
         working-directory: source
         run: ../trusted/scripts/ci/build.sh debug
+      - name: Show ccache stats
+        if: always()
+        run: ccache --show-stats
       - name: Run MTR
         working-directory: source
         run: ../trusted/scripts/ci/run_mtr.sh
