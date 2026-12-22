@@ -79,6 +79,12 @@ jobs:
       - name: Build
         working-directory: source
         run: ../trusted/scripts/ci/build.sh debug
+      - name: Run unit tests (CE demo, MTR skipped)
+        if: github.repository == 'RidhaOracle/mysql-server' && matrix.compiler == 'gcc'
+        working-directory: source
+        run: |
+          mkdir -p build/mysql-test/var
+          ../trusted/scripts/ci/run_unit_tests.sh
       - name: Show ccache stats
         if: always()
         working-directory: source

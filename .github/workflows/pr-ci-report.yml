@@ -14,7 +14,10 @@ permissions: {}
 jobs:
   resolve:
     name: Validate and classify source run
-    if: ${{ github.event.workflow_run.event == 'pull_request' }}
+    # TODO(CE demo): restore MTR reporting when the four shards run again.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.repository != 'RidhaOracle/mysql-server' || github.event.workflow_run.name != 'MTR')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
