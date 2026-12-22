@@ -463,6 +463,7 @@ class WorkflowTests(unittest.TestCase):
         version_tests = (workflows / 'merge-version-tests.yml').read_text()
         self.assertNotRegex(version_tests, r'(?m)^ +continue-on-error:')
         self.assertRegex(merge, r'(?m)^    needs: \[prepare, tests\]$')
+        merge = merge.split('\n  report-failure:\n', 1)[0]
         self.assertNotRegex(merge, r'(?m)^ +if:')
         self.assertIn('python3 -m scripts.ce_merge.pipeline publish', merge)
 

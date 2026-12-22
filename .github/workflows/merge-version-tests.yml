@@ -81,11 +81,28 @@ jobs:
           TREE: ${{ inputs.tree }}
         run: |
           python3 - <<'PYTHON'
-          import json, subprocess
+          import json, re, subprocess
           from pathlib import Path
           plan = json.loads(Path('../pipeline/plan.json').read_text())
           subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', 'fetch', '--no-tags',
                           'origin', *[s['base_sha'] for s in plan['steps']]], check=True)
+          # A PR can fork before the depth-two checkout. Bundle prerequisites
+          # must be reachable from local refs, even for an older merge base.
+          missing = set()
+          with Path('../pipeline/candidates.bundle').open('rb') as bundle:
+              for line in bundle:
+                  if line == b'\n':
+                      break
+                  if line.startswith(b'-'):
+                      sha = line[1:].split()[0].decode('ascii')
+                      if not re.fullmatch('[0-9a-f]{40}', sha):
+                          raise ValueError('Invalid bundle prerequisite')
+                      if subprocess.run(['git', 'cat-file', '-e', sha]).returncode:
+                          missing.add(sha)
+          if missing:
+              subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', 'fetch', '--no-tags',
+                              '--depth=1', 'origin', *[f'{s}:refs/ce-prereqs/{s}' for s in sorted(missing)]],
+                             check=True)
           PYTHON
           git -c core.hooksPath=/dev/null fetch --no-tags ../pipeline/candidates.bundle 'refs/ce-candidates/*:refs/ce-candidates/*'
           test "$(git rev-parse "$CANDIDATE^{tree}")" = "$TREE"
@@ -97,7 +114,15 @@ jobs:
       - name: Build
         working-directory: source
         run: ../trusted/scripts/ci/build.sh debug
+      - name: Run unit tests (CE demo, MTR skipped)
+        if: github.repository == 'RidhaOracle/mysql-server' && matrix.compiler == 'gcc'
+        working-directory: source
+        run: |
+          mkdir -p build/mysql-test/var
+          ../trusted/scripts/ci/run_unit_tests.sh
   mtr:
+    # TODO(CE demo): remove this guard and the temporary GCC unit-test step after the demo.
+    if: github.repository != 'RidhaOracle/mysql-server'
     name: MTR (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 360

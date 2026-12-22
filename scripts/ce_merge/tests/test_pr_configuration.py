@@ -37,6 +37,20 @@ class PrConfigurationTests(unittest.TestCase):
                     subprocess.run([sys.executable, "-c", script], env=env, check=True)
                     self.assertEqual(output.read_text().strip(), "matched=true" if expected else "")
 
+    def test_beta_demo_skips_only_mtr(self):
+        for build, mtr in [('pr-build.yml', 'mtr.yml'),
+                           ('merge-version-tests.yml', 'merge-version-tests.yml')]:
+            job = (WORKFLOWS / mtr).read_text().split('\n  mtr:\n', 1)[1]
+            self.assertIn("if: github.repository != 'RidhaOracle/mysql-server'",
+                          job.split('    runs-on:', 1)[0])
+            compiler = (WORKFLOWS / build).read_text().split('\n  mtr:\n', 1)[0]
+            self.assertIn('compiler: [gcc, clang]', compiler)
+            self.assertIn("if: github.repository == 'RidhaOracle/mysql-server' && matrix.compiler == 'gcc'", compiler)
+            self.assertIn('../trusted/scripts/ci/run_unit_tests.sh', compiler)
+        self.assertIn("github.event.workflow_run.name != 'MTR'",
+                      (WORKFLOWS / 'pr-ci-report.yml').read_text())
+        self.assertIn('  format:', (WORKFLOWS / 'merge-version-tests.yml').read_text())
+
     def test_pr_targets_match_policy(self):
         for name in ("assign-codeowners", "clang-format", "mtr", "pr-build"):
             with self.subTest(workflow=name):
@@ -68,3 +82,46 @@ class PrConfigurationTests(unittest.TestCase):
                                        env=dict(os.environ, TARGET_BRANCH=branch, SHARD=shard,
                                                 DEFAULT_SUITES=SUITES[shard], GITHUB_OUTPUT=str(output)))
                         self.assertEqual(output.read_text(), f"names={names}\n")
+
+
+class CandidateCheckoutTests(unittest.TestCase):
+    def test_bundle_from_before_shallow_boundary(self):
+        workflow = (WORKFLOWS / 'merge-version-tests.yml').read_text()
+        step = workflow.split('      - &verify_candidate\n')[1].split('      - name:', 1)[0]
+        script = textwrap.dedent(step.split('run: |\n')[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / 'repo'
+            source = root / 'source'
+            pipeline = root / 'pipeline'
+            pipeline.mkdir()
+            repo.mkdir()
+
+            def git(*args, cwd=repo):
+                return subprocess.check_output(
+                    ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', *args],
+                    cwd=cwd, text=True).strip()
+
+            git('init', '-q', '-b', 'trunk')
+            for n in range(4):
+                (repo / 'base').write_text(str(n))
+                git('add', 'base')
+                git('commit', '-qm', str(n))
+            base = git('rev-parse', 'HEAD')
+            git('checkout', '-qb', 'topic', 'HEAD~3')
+            (repo / 'added').write_text('change')
+            git('add', 'added')
+            git('commit', '-qm', 'change')
+            git('checkout', '-q', 'trunk')
+            git('merge', '-q', '--no-edit', 'topic')
+            candidate = git('rev-parse', 'HEAD')
+            git('update-ref', 'refs/ce-candidates/0', candidate)
+            git('bundle', 'create', str(pipeline / 'candidates.bundle'),
+                'refs/ce-candidates/0', '^' + base)
+            git('checkout', '-qb', 'target', base)
+            git('clone', '-q', '--depth=2', '-b', 'target', repo.as_uri(), str(source))
+            (pipeline / 'plan.json').write_text(json.dumps({'steps': [{'base_sha': base}]}))
+            env = dict(os.environ, CANDIDATE=candidate, TREE=git('rev-parse', candidate + '^{tree}'),
+                       BASE=base)
+            subprocess.run(['bash', '-eu', '-c', script], cwd=source, env=env, check=True)
+            self.assertEqual(git('rev-parse', 'HEAD', cwd=source), candidate)

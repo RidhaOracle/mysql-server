@@ -21,8 +21,11 @@ One GitHub Actions run does three things:
    this job before any version branch changes.
 2. **Test:** run every affected version in parallel using the ordinary shared
    `scripts/ci` commands: GCC/Clang debug builds, four MTR shards, unit tests,
-   and formatting. All jobs must succeed. There are no demo shortcuts or CI
-   reuse rules.
+   and formatting. During the temporary demo on `RidhaOracle/mysql-server`,
+   PRs and `/integrate` skip MTR. GCC still runs unit tests. Both compiler
+   builds and formatting remain enabled. Skipped MTR produces no pass label.
+   TODO(CE demo): restore the MTR jobs and reporter and remove the temporary
+   GCC unit-test steps at the end of the demo.
 3. **Publish:** preserve the original PR commits in a merge commit on the
    target branch, then carry that commit through the newer branches. Push the
    exact tested commits in one atomic Git transaction. Each update requires the
