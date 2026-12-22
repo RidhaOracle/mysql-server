@@ -19,10 +19,27 @@ POLICY = load(ROOT / ".github/ce-merge-policy.json")
 
 
 class PrConfigurationTests(unittest.TestCase):
+    def test_only_integration_holds_the_pr_queue(self):
+        caller = (WORKFLOWS / "ce-merge.yml").read_text()
+        before, jobs = caller.split("\n  integrate:\n")
+        self.assertNotIn("concurrency:", before)
+        self.assertIn("runs-on: ubuntu-slim", before)
+        self.assertIn("scripts.ce_merge.pipeline acknowledge", before)
+        integration, fallback = jobs.split("\n  report-failure:\n")
+        self.assertIn("needs: acknowledge", integration)
+        self.assertIn("group: ce-merge-pr-${{ github.repository }}-${{ github.event.issue.number }}", integration)
+        self.assertIn("queue: max", integration)
+        self.assertIn("uses: ./.github/workflows/ce-merge-integration.yml", integration)
+        self.assertIn("needs: [acknowledge, integrate]", fallback)
+        self.assertIn("runs-on: ubuntu-slim", fallback)
+        for name in ("ce-merge-invalidate", "labeler", "reset-pr-head-state", "ce-merge-revision"):
+            with self.subTest(name=name):
+                self.assertIn("runs-on: ubuntu-slim", (WORKFLOWS / (name + ".yml")).read_text())
+
     def test_integration_comment_filter(self):
         workflow = (WORKFLOWS / "ce-merge.yml").read_text()
         self.assertIn("contains(github.event.comment.body, '/integrate')", workflow)
-        step = workflow.split("- id: command", 1)[1].split("- id: prepare", 1)[0]
+        step = workflow.split("- id: command", 1)[1].split("- name: Acknowledge", 1)[0]
         script = textwrap.dedent(step.split("run: |", 1)[1])
         with tempfile.TemporaryDirectory() as directory:
             event = Path(directory) / "event"

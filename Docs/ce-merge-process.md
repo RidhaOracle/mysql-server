@@ -13,6 +13,9 @@ the pipeline always continues through trunk.
 
 Once the bot authorizes the request, it reacts to the `/integrate` comment
 with 🚀 and posts a new PR comment linking to the GitHub Actions run.
+This acknowledgment runs on `ubuntu-slim` before entering the PR queue.
+It confirms receipt. It can still wait for a runner. Preparation rechecks
+the comment, maintainer access and current PR revision after the wait.
 
 One GitHub Actions run does three things:
 
@@ -59,7 +62,7 @@ with `git merge-base --is-ancestor <older> <newer>` before integrating an
 ## No persistent coordinator
 
 Different PRs can prepare and test in parallel. Requests on the same PR
-queue behind the active run.
+queue behind the active run after acknowledgment.
 
 Opening, reopening or pushing to a PR creates an **Integration PR revision**
 run. This workflow has no token permissions and checks out no code. GitHub
@@ -144,7 +147,8 @@ restarting. GitHub records the publication comment separately from the push.
 `.github/ce-merge-policy.json` supplies the repository, ordered branch chain,
 OCA label, automation account ID, private-content restrictions,
 and optional per-version MTR suite lists. The fixed job structure lives in
-`.github/workflows/ce-merge.yml` and `merge-version-tests.yml`.
+`.github/workflows/ce-merge.yml`, `ce-merge-integration.yml` and
+`merge-version-tests.yml`.
 
 Keep `CE_MERGE_TOKEN` as the configured automation account's repository-scoped
 secret. The account needs direct-push permission to the version branches and

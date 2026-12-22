@@ -15,18 +15,19 @@ class StartNotificationTests(unittest.TestCase):
         api.repo = MagicMock()
         for comment_id in (21, 22):
             url = f"https://github.com/org/ce/actions/runs/{comment_id + 100}"
-            api.announce_start(12, comment_id, url)
+            api.acknowledge(12, comment_id, url)
             reaction, link = api.repo.call_args_list[-2:]
             self.assertEqual(reaction.args, (f"/issues/comments/{comment_id}/reactions",
                                              "POST", {"content": "rocket"}))
             self.assertEqual(link.args[:2], ("/issues/12/comments", "POST"))
+            self.assertIn("Integration requested.", link.args[2]["body"])
             self.assertIn(f"]({url})", link.args[2]["body"])
 
     def test_reaction_failure_still_posts_link(self):
         api = GitHub({})
         api.repo = MagicMock(side_effect=[Blocked("HTTP 403"), None])
         with self.assertLogs(level="WARNING"):
-            api.announce_start(12, 21, "https://github.com/org/ce/actions/runs/123")
+            api.acknowledge(12, 21, "https://github.com/org/ce/actions/runs/123")
         self.assertEqual(api.repo.call_args.args[:2], ("/issues/12/comments", "POST"))
 
 

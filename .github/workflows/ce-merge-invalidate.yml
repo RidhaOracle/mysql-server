@@ -13,7 +13,7 @@ jobs:
       group: ce-merge-publish-${{ github.repository }}
       cancel-in-progress: false
       queue: max
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     permissions:
       actions: write
       contents: read

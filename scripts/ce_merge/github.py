@@ -159,14 +159,14 @@ class GitHub:
             payload["target_url"] = f'https://github.com/{self.policy["repository"]}/actions/runs/{int(run_id)}'
         return self.repo(f"/statuses/{head}", "POST", payload)
 
-    def announce_start(self, number, comment_id, run_url):
+    def acknowledge(self, number, comment_id, run_url):
         try:
             self.repo(f"/issues/comments/{comment_id}/reactions", "POST", {"content": "rocket"})
         except (Blocked, ConnectionError) as error:
             logging.warning("Could not react to /integrate: %s", error)
         self.repo(f"/issues/{number}/comments", "POST", {
-            "body": f"Integration started. [Follow the integration run]({run_url})\n\n"
-                    "All affected versions must pass before merging. Conflicts or moved branches stop the run."
+            "body": f"Integration requested. [Follow the integration run]({run_url})\n\n"
+                    "Preparation will start when a runner is available and earlier requests for this PR have finished."
         })
 
     def comment(self, pr, key, body, *, fallback=False):

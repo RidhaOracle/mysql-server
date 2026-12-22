@@ -9,6 +9,6 @@ jobs:
   record:
     # GitHub records the source repository, branch, SHA and creation time
     # on the workflow run itself. No checkout or artifact is needed.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     steps:
       - run: echo "Revision recorded"
