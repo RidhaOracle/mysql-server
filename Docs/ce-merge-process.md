@@ -1,3 +1,5 @@
+> Historical instructions. The legacy integration workflow has been removed.
+
 # Merge pipeline
 
 A collaborator with Write access or higher comments `/integrate` on an
@@ -106,15 +108,6 @@ OCA label, automation account ID, private-content restrictions,
 and optional per-version MTR suite lists. The fixed job structure lives in
 `.github/workflows/ce-merge.yml` and `merge-version-tests.yml`.
 
-Keep `CE_MERGE_TOKEN` as the configured automation account's repository-scoped
-secret. The account needs direct-push permission to the version branches and
-access to read PRs, reviews, and issue events and to publish PR comments and
-commit statuses. Configure the rulesets so only the automation account can
-update these branches and the rules allow its atomic fast-forward push. The
-workflow checks for review objections, OCA, and the configured test jobs
-before publishing. Restore required reviewer approval before production
-by reverting the temporary approval change. Test jobs receive no secret. The workflow leaves ruleset configuration to repository
-administrators.
 Every supported version must contain the trusted shared `scripts/ci` commands.
 
 Before publishing this replacement, finish or reconcile any old coordinator
