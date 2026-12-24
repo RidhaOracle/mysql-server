@@ -10,7 +10,7 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
 function script(name) {
   const text = fs.readFileSync(path.join(root, '.github/workflows', name + '.yml'), 'utf8');
-  assert.match(text, /workflow_run:\s+workflows: \[Integration PR revision\]\s+types: \[requested\]/);
+  assert.match(text, /workflow_run:\s+workflows: \[PR revision\]\s+types: \[requested\]/);
   assert.doesNotMatch(text, /pull_request_target|head_sha|head_branch/);
   assert.ok(text.includes('ref: ${{ github.sha }}'));
   if (name === 'labeler') assert.ok(text.includes('pr-number: ${{ steps.target.outputs.number }}'));
@@ -26,7 +26,7 @@ async function exercise(action, { base = 'trunk', changes = {}, statuses = [] } 
   const head = { repo: { id: 2 }, sha: 'a'.repeat(40), ref: 'feature' };
   const pull = { number: 7, state: 'open', base: { repo: repository, ref: base }, head };
   const run = {
-    event: 'pull_request', path: '.github/workflows/ce-merge-revision.yml',
+    event: 'pull_request', path: '.github/workflows/pr-revision.yml',
     repository, display_title: 'PR 7 revision', head_repository: head.repo,
     head_branch: head.ref, head_sha: head.sha, pull_requests: [], ...changes,
   };

@@ -3,7 +3,7 @@ name: Auto Label
 
 on:
   workflow_run:
-    workflows: [Integration PR revision]
+    workflows: [PR revision]
     types: [requested]
 
 permissions: {}

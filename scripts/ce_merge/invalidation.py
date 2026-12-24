@@ -33,17 +33,17 @@ def check_request(api, github, number, comment):
     head = github.pull(number)["head"]
     current = sha(head["sha"])
     since = comment["created_at"]
-    updates = api.runs("ce-merge-revision", f"event=pull_request&created=%3E%3D{since}")
+    updates = api.runs("pr-revision", f"event=pull_request&created=%3E%3D{since}")
     if any(matches_source(run, head) for run in updates):
         message = ("Integration cancelled because the PR changed after the request. "
                    "Review the latest commit and post a fresh `/integrate` command.")
         github.comment({"number": number}, f"expired-{int(comment['id'])}", message)
         raise Blocked(message)
-    revisions = api.runs("ce-merge-revision", f"event=pull_request&head_sha={current}")
+    revisions = api.runs("pr-revision", f"event=pull_request&head_sha={current}")
     if not any(matches_source(run, head) and run["created_at"] < since
                and run["head_sha"] == current for run in revisions):
         message = ("Integration blocked. No revision record for the current commit predates this request. "
-                   "Wait for Integration PR revision or reopen the PR to create a record, "
+                   "Wait for PR revision or reopen the PR to create a record, "
                    "then post a fresh `/integrate` command.")
         github.comment({"number": number}, f"expired-{int(comment['id'])}", message)
         raise Blocked(message)
@@ -52,7 +52,7 @@ def check_request(api, github, number, comment):
 
 def invalidate(api, run):
     require(run["event"] == "pull_request" and
-            run["path"] == ".github/workflows/ce-merge-revision.yml",
+            run["path"] == ".github/workflows/pr-revision.yml",
             "Unexpected source workflow")
     # The title is only a lookup hint. Verify the source independently,
     # including for forks where workflow_run.pull_requests can be empty.

@@ -6,7 +6,7 @@ const { branches } = require('../../.github/ce-merge-policy.json');
 module.exports = async function labelTarget(context, github) {
   const { workflow_run: run, repository } = context.payload;
   if (run.event !== 'pull_request' ||
-      run.path !== '.github/workflows/ce-merge-revision.yml' ||
+      run.path !== '.github/workflows/pr-revision.yml' ||
       run.repository?.id !== repository.id || !run.head_repository?.id) return null;
 
   const match = /^PR ([1-9][0-9]*) revision$/.exec(run.display_title);

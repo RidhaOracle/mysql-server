@@ -10,7 +10,7 @@ from scripts.ce_merge.policy import Blocked
 class InvalidationTests(unittest.TestCase):
     def setUp(self):
         self.api = MagicMock()
-        self.event = dict(event="pull_request", path=".github/workflows/ce-merge-revision.yml",
+        self.event = dict(event="pull_request", path=".github/workflows/pr-revision.yml",
                           display_title="PR 12 revision", head_repository={"id": 99},
                           head_branch="feature", head_sha="b" * 40, created_at="2026-12-21T10:00:01Z")
         self.pr = dict(state="open", head=dict(repo={"id": 99}, ref="feature", sha="b" * 40))

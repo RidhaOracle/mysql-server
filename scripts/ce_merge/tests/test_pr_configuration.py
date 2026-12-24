@@ -19,24 +19,6 @@ POLICY = load(ROOT / ".github/ce-merge-policy.json")
 
 
 class PrConfigurationTests(unittest.TestCase):
-    def test_integration_comment_filter(self):
-        workflow = (WORKFLOWS / "ce-merge.yml").read_text()
-        self.assertIn("contains(github.event.comment.body, '/integrate')", workflow)
-        step = workflow.split("- id: command", 1)[1].split("- id: prepare", 1)[0]
-        script = textwrap.dedent(step.split("run: |", 1)[1])
-        with tempfile.TemporaryDirectory() as directory:
-            event = Path(directory) / "event"
-            output = Path(directory) / "output"
-            env = dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output))
-            for body, expected in [("/integrate ", True), ("  /integrate", True),
-                                   ("  /integrate #23 #24  ", True),
-                                   ("try /integrate", False), ("/integrated", False)]:
-                with self.subTest(body=body):
-                    event.write_text(json.dumps({"comment": {"body": body}}))
-                    output.write_text("")
-                    subprocess.run([sys.executable, "-c", script], env=env, check=True)
-                    self.assertEqual(output.read_text().strip(), "matched=true" if expected else "")
-
     def test_beta_demo_skips_only_mtr(self):
         for build, mtr in [('pr-build.yml', 'mtr.yml'),
                            ('merge-version-tests.yml', 'merge-version-tests.yml')]:

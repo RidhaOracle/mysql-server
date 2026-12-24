@@ -29,15 +29,13 @@ class GitHub:
         self.policy = policy
 
     def token(self):
-        token = os.environ.get("CE_MERGE_TOKEN", "")
-        require(token.strip(), "CE_MERGE_TOKEN is required")
-        return token
+        raise Blocked("Legacy integration has been retired")
 
     def verify_identity(self):
         identity = self.request("GET", "/user")
         require(self.policy.get("bot_user_id", 0) > 0 and
                 identity["id"] == self.policy["bot_user_id"],
-                "CE_MERGE_TOKEN must belong to the configured automation account")
+                "Requests must come from the configured automation account")
 
     def request(self, method, path, data=None):
         require(path.startswith("/") and not path.startswith("//"), "Invalid API path")

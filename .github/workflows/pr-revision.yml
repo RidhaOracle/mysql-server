@@ -1,5 +1,5 @@
 # Copyright (c) 2026, Oracle and/or its affiliates.
-name: Integration PR revision
+name: PR revision
 run-name: PR ${{ github.event.number }} revision
 on:
   pull_request:
