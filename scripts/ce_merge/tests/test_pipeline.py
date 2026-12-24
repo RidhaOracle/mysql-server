@@ -320,19 +320,9 @@ class PipelineTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_workflow_waits_for_all_version_tests_before_publishing(self):
-        workflows = Path(__file__).resolve().parents[3] / '.github/workflows'
-        workflow = (workflows / 'ce-merge.yml').read_text()
-        tests, merge = workflow.split('\n  tests:\n', 1)[1].split('\n  merge:\n', 1)
-        self.assertIn('version: ${{ fromJSON(needs.prepare.outputs.versions) }}', tests)
-        self.assertIn('uses: ./.github/workflows/merge-version-tests.yml', tests)
-        self.assertIn('candidate: ${{ matrix.version.after }}', tests)
-        self.assertNotRegex(tests, r'(?m)^ +continue-on-error:')
-        version_tests = (workflows / 'merge-version-tests.yml').read_text()
-        self.assertNotRegex(version_tests, r'(?m)^ +continue-on-error:')
-        self.assertRegex(merge, r'(?m)^    needs: \[prepare, tests\]$')
-        self.assertNotRegex(merge, r'(?m)^ +if:')
-        self.assertIn('python3 -m scripts.ce_merge.pipeline publish', merge)
+    def test_legacy_publication_workflow_is_removed(self):
+        path = Path(__file__).resolve().parents[3] / '.github/workflows/ce-merge.yml'
+        self.assertFalse(path.exists())
 
 
 class AuthorizationTests(unittest.TestCase):
